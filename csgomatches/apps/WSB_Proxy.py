@@ -6,7 +6,15 @@ import sys
 from socketio import SimpleClient, Client, exceptions as socketio_exceptions
 import argparse
 from random_user_agent.user_agent import UserAgent
-from datetime import datetime
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+from bs4 import BeautifulSoup
+
+try:
+    # HLTV match pages sit behind Cloudflare; curl_cffi impersonates a browser TLS fingerprint.
+    from curl_cffi import requests as cffi_requests
+except ImportError:
+    cffi_requests = None
 
 
 logging.basicConfig(
@@ -23,6 +31,11 @@ DEBUG = False
 #WSB_API_MATCHES_URL = "https://wannspieltbig.de/api/match_livescore/"
 WSB_API_MATCHES_URL = "https://wannspieltbig.de/api/match_upcoming/?game=cs"
 WSB_API_MATCHMAP_UPDATE_URL = "https://wannspieltbig.de/api/matchmap_update/"
+WSB_API_MATCH_STREAMS_URL = "https://wannspieltbig.de/api/match_streams/"
+HLTV_MATCH_URL = "https://www.hltv.org/matches/{hltv_match_id}/match"
+# Refresh intervals for the HLTV stream list per match (seconds)
+HLTV_STREAMS_REFRESH_LIVE = 120
+HLTV_STREAMS_REFRESH_UPCOMING = 900
 HLTV_BIG_TEAMS_IDS = [
     7532, # BIG Main
     10254, # BIG Academy
@@ -54,12 +67,46 @@ class HLTVSimpleClient(SimpleClient):
     client_class = HLTVClient
 
 
+def stream_key(url):
+    """(platform host, channel) for comparing stream URLs, e.g. ('twitch.tv', 'redcs')."""
+    parsed = urlparse(url or '')
+    host = parsed.netloc.lower().removeprefix('www.')
+    segments = [segment for segment in parsed.path.split('/') if segment]
+    return host, (segments[0].lower() if segments else '')
+
+
+def parse_hltv_streams(html):
+    """Extract the stream boxes of an HLTV match page."""
+    streams = []
+    soup = BeautifulSoup(html, 'html.parser')
+    for box in soup.select('.stream-box[data-stream-provider]'):
+        link = box.select_one('.external-stream a[href]')
+        if not link or not link['href'].startswith('http'):
+            continue
+        embed = box.select_one('.stream-box-embed')
+        viewers = box.select_one('.viewers.gtSmartphone-only') or box.select_one('.viewers')
+        viewers_text = viewers.get_text(strip=True) if viewers else ''
+        streams.append({
+            'url': link['href'],
+            'country': box.get('data-stream-country', ''),
+            'provider': box.get('data-stream-provider', ''),
+            'title': embed.get_text(strip=True) if embed else '',
+            'viewers': int(viewers_text) if viewers_text.isdigit() else None,
+        })
+    return streams
+
+
 class WSBProxy:
-    def __init__(self, auth_user=None, auth_pass=None, faceit_api_key=None, test_hltv_match_id=None):
+    def __init__(self, auth_user=None, auth_pass=None, faceit_api_key=None, test_hltv_match_id=None, sync_streams=True):
         self.auth_user = auth_user
         self.auth_pass = auth_pass
         self.faceit_api_key = faceit_api_key
         self.test_hltv_match_id = test_hltv_match_id
+        self.sync_streams = sync_streams
+        self.streams_fetched_at = {}
+        if sync_streams and cffi_requests is None:
+            logger.warning("curl_cffi is not installed, HLTV stream sync is disabled.")
+            self.sync_streams = False
 
     def fetch_wannspieltbig_matches(self):
         try:
@@ -251,6 +298,61 @@ class WSBProxy:
             # Further processing can be done here as needed
 
     
+    def fetch_hltv_streams(self, hltv_match_id):
+        url = HLTV_MATCH_URL.format(hltv_match_id=hltv_match_id)
+        try:
+            response = cffi_requests.get(url, impersonate="chrome", timeout=20)
+        except Exception as e:
+            logger.error(f"Error fetching HLTV match page {url}: {e}")
+            return None
+        if response.status_code != 200:
+            logger.error(f"HLTV match page {url} returned status {response.status_code}")
+            return None
+        streams = parse_hltv_streams(response.text)
+        logger.info(f"HLTV Match ID {hltv_match_id}: found {len(streams)} streams ({', '.join(s['country'] + ':' + s['title'] for s in streams)})")
+        return streams
+
+    def update_wannspieltbig_streams(self, match_id, streams):
+        payload = {'streams': [{'url': s['url'], 'country': s['country'], 'title': s['title']} for s in streams]}
+        logger.info(f"Adding {len(streams)} streams to WSB Match ID {match_id}: {[s['url'] for s in streams]}")
+        try:
+            response = requests.put(
+                f"{WSB_API_MATCH_STREAMS_URL}{match_id}/",
+                auth=(self.auth_user, self.auth_pass),
+                json=payload,
+                timeout=10
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as e:
+            logger.error(f"Error updating streams of match {match_id}: {e}")
+            return None
+
+    def streams_refresh_due(self, match):
+        last_fetch = self.streams_fetched_at.get(match['id'])
+        if last_fetch is None:
+            return True
+        interval = HLTV_STREAMS_REFRESH_UPCOMING
+        first_map_at_str = match.get('first_map_at')
+        if first_map_at_str and datetime.fromisoformat(first_map_at_str) <= datetime.now(timezone.utc):
+            interval = HLTV_STREAMS_REFRESH_LIVE
+        return time.time() - last_fetch >= interval
+
+    def sync_hltv_streams(self, hltv_matches):
+        for match in hltv_matches:
+            if not match.get('id') or not self.streams_refresh_due(match):
+                continue
+            self.streams_fetched_at[match['id']] = time.time()
+            hltv_streams = self.fetch_hltv_streams(match['hltv_match_id'])
+            if not hltv_streams:
+                continue
+            known = {stream_key(s.get('url')) for s in match.get('streams', [])}
+            new_streams = [s for s in hltv_streams if stream_key(s['url']) not in known]
+            if new_streams:
+                self.update_wannspieltbig_streams(match['id'], new_streams)
+            else:
+                logger.info(f"All HLTV streams of WSB Match ID {match['id']} are already known.")
+
     def update_wannspieltbig_matchmap(self, matchmap_id, rounds_won_team_a, rounds_won_team_b, unplayed=False, played_map_name=None):
         payload = {
             'rounds_won_team_a': rounds_won_team_a,
@@ -372,6 +474,10 @@ class WSBProxy:
             
             # Step 4: Compare scores and log differences
             self.compare_and_update_scores(scores_from_hltv_by_matchid, hltv_matches)
+
+            # Step 5: Add casts listed on HLTV (e.g. German co-streams) to WSB
+            if self.sync_streams:
+                self.sync_hltv_streams(hltv_matches)
             end_time = time.time()
             elapsed_time = end_time - start_time
             logger.info(f"Loop iteration took {elapsed_time:.2f} seconds. Sleeping for {interval} seconds before next fetch. Stop with Ctrl+C.")
@@ -384,6 +490,7 @@ if __name__ == '__main__':
     parser.add_argument('--auth_pass', type=str, required=True, help='Password for WSB API authentication')
     parser.add_argument('--test_hltv_match_id', type=int, required=False, help='HLTV Match ID for testing purposes')
     parser.add_argument('--faceit_api_key', type=str, required=False, help='API Key for Faceit API, see https://developers.faceit.com/apps')
+    parser.add_argument('--no_streams', action='store_true', help='Do not sync stream links (casts) from HLTV match pages to WSB')
     parser.add_argument('--debug', action='store_true', help='Enable debug logging')
 
     args = parser.parse_args()
@@ -393,7 +500,7 @@ if __name__ == '__main__':
         DEBUG = True
         logger.setLevel(logging.DEBUG)
     
-    proxy = WSBProxy(auth_user, auth_pass, faceit_api_key=args.faceit_api_key, test_hltv_match_id=args.test_hltv_match_id)
+    proxy = WSBProxy(auth_user, auth_pass, faceit_api_key=args.faceit_api_key, test_hltv_match_id=args.test_hltv_match_id, sync_streams=not args.no_streams)
     try:
         logger.info("Starting WSB Proxy...")
         proxy.loop(interval=args.interval)  # Fetch every 1 minutes

@@ -1,4 +1,4 @@
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.utils import timezone
 from django.urls import reverse
 from django.contrib.auth.models import User
@@ -255,3 +255,95 @@ class MatchMapModelTest(TestCase):
 #         response = self.client.get(reverse('csgomatches:match_upcoming'))
 #         # The old match should not be in the context
 #         self.assertEqual(response.status_code, 200)
+
+
+@override_settings(ROOT_URLCONF='csgomatches.urls')
+class MatchStreamsApiTest(TestCase):
+    def setUp(self):
+        game = models.Game.objects.create(name="Counter-Strike", name_short="cs", slug="counter-strike")
+        lineup_a = models.Lineup.objects.create(
+            team=models.Team.objects.create(name="BIG"), game=game,
+            active_from=timezone.now() - timezone.timedelta(days=1),
+        )
+        lineup_b = models.Lineup.objects.create(
+            team=models.Team.objects.create(name="Eyeballers"), game=game,
+            active_from=timezone.now() - timezone.timedelta(days=1),
+        )
+        self.match = models.Match.objects.create(
+            lineup_a=lineup_a, lineup_b=lineup_b,
+            tournament=models.Tournament.objects.create(name="ROG Journey"),
+            first_map_at=timezone.now() + timezone.timedelta(hours=1),
+            slug="big-vs-eyeballers", bestof=3,
+        )
+        models.ExternalLink.objects.create(
+            match=self.match, link_type='twitch_cast', url='https://twitch.tv/RedCS', title='red', link_flag='de',
+        )
+        models.ExternalLink.objects.create(
+            match=self.match, link_type='hltv_match', url='https://www.hltv.org/matches/1/match', title='HLTV',
+        )
+        User.objects.create_superuser('proxy', 'proxy@example.com', 'secret')
+        self.url = reverse('match_streams-detail', kwargs={'pk': self.match.pk})
+
+    def _put(self, payload, **auth):
+        return self.client.put(self.url, data=payload, content_type='application/json', **auth)
+
+    def _basic_auth(self):
+        import base64
+        return {'HTTP_AUTHORIZATION': 'Basic ' + base64.b64encode(b'proxy:secret').decode()}
+
+    def test_match_api_lists_only_cast_links_as_streams(self):
+        response = self.client.get(reverse('match_all-detail', kwargs={'pk': self.match.pk}))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [(s['platform'], s['channel_name'], s['flag'], s['title']) for s in response.json()['streams']],
+            [('twitch', 'redcs', 'de', 'red')],
+        )
+
+    def test_update_adds_new_casts_and_skips_known_urls(self):
+        response = self._put({'streams': [
+            {'url': 'https://www.twitch.tv/redcs', 'country': 'de', 'title': 'red'},
+            {'url': 'https://www.twitch.tv/ZonixxCS', 'country': 'de', 'title': 'zonixx'},
+            {'url': 'https://kick.com/rog_journey', 'country': 'world', 'title': 'JOURNEY'},
+        ]}, **self._basic_auth())
+
+        self.assertEqual(response.status_code, 200)
+        streams = {(s['url'], s['flag'], s['title']) for s in response.json()['streams']}
+        self.assertEqual(streams, {
+            ('https://twitch.tv/RedCS', 'de', 'red'),
+            ('https://www.twitch.tv/zonixxcs', 'de', 'zonixx'),
+            ('https://kick.com/rog_journey', 'en', 'JOURNEY'),
+        })
+
+    def test_update_requires_admin_basic_auth(self):
+        response = self._put({'streams': [{'url': 'https://www.twitch.tv/zonixxcs'}]})
+
+        self.assertIn(response.status_code, (401, 403))
+        self.assertEqual(self.match.externallink_set.filter(link_type='twitch_cast').count(), 1)
+
+
+class HLTVStreamParserTest(TestCase):
+    def test_parse_hltv_streams_reads_country_url_title_and_viewers(self):
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            'WSB_Proxy', os.path.join(os.path.dirname(__file__), 'apps', 'WSB_Proxy.py'))
+        wsb_proxy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wsb_proxy)
+        parse_hltv_streams, stream_key = wsb_proxy.parse_hltv_streams, wsb_proxy.stream_key
+
+        html = (
+            '<a class="stream-box hltv-live" href="/live?matchId=1">HLTV Live</a>'
+            '<div class="stream-box" data-stream-country="de" data-stream-provider="twitch">'
+            '<div class="stream-box-embed" data-stream-embed="https://player.twitch.tv/?channel=redcs">'
+            '<img class="stream-flag flag" title="Germany"/>red</div>'
+            '<div class="watchbox-right"><span class="viewers gtSmartphone-only">995</span>'
+            '<span class="viewers smartphone-only">995</span>'
+            '<div class="external-stream"><a href="https://www.twitch.tv/redcs"></a></div></div></div>'
+        )
+
+        self.assertEqual(parse_hltv_streams(html), [{
+            'url': 'https://www.twitch.tv/redcs', 'country': 'de', 'provider': 'twitch',
+            'title': 'red', 'viewers': 995,
+        }])
+        self.assertEqual(stream_key('https://twitch.tv/RedCS/'), stream_key('https://www.twitch.tv/redcs'))

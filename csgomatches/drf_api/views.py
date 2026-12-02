@@ -74,7 +74,7 @@ class TournamentViewSet(CSGOView, viewsets.ReadOnlyModelViewSet):
 
 
 class MatchViewSet(CSGOView, viewsets.ReadOnlyModelViewSet):
-    queryset = apps.get_model('csgomatches.Match').objects.all()
+    queryset = apps.get_model('csgomatches.Match').objects.prefetch_related('externallink_set')
     serializer_class = ser.CSGOMatchSerializer
 
     def get_view_name(self):
@@ -88,7 +88,7 @@ class MatchViewSet(CSGOView, viewsets.ReadOnlyModelViewSet):
 class MatchUpcomingViewSet(CSGOView, viewsets.ReadOnlyModelViewSet):
     queryset = apps.get_model('csgomatches.Match').objects.filter(
         first_map_at__gte=timezone.now() - timezone.timedelta(days=1)
-    )
+    ).prefetch_related('externallink_set')
     serializer_class = ser.CSGOMatchSerializer
     filter_backends = [DjangoFilterBackend]
     filterset_class = cs_filters.MatchTeamFilter
@@ -155,6 +155,16 @@ class MatchMapUpdateView(CSGOView, mixins.RetrieveModelMixin, mixins.UpdateModel
     authentication_classes = (authentication.BasicAuthentication, )
     queryset = apps.get_model('csgomatches.MatchMap').objects.all()
     serializer_class = ser.CSGOMatchMapUpdateSerializer
+
+
+class MatchStreamsUpdateView(CSGOView, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
+    """
+    Add cast links (e.g. German casts listed on HLTV) to a match. Used by WSB_Proxy.
+    """
+    permission_classes = (permissions.IsAdminUser, )
+    authentication_classes = (authentication.BasicAuthentication, )
+    queryset = apps.get_model('csgomatches.Match').objects.all()
+    serializer_class = ser.CSGOMatchStreamsUpdateSerializer
 
 class FaceitProLeagueMatchesView(CSGOView, viewsets.ViewSet):
     serializer_class = ser.FaceitProLeagueMatchesSerializer

@@ -8,9 +8,11 @@ beautifulsoup4==4.14.3
 bidict==0.23.1
 bs4==0.0.2
 certifi==2026.1.4
+cffi==2.1.1
 charset-normalizer==3.4.4
 -e git+https://github.com/ckarrie/ckw-csgo/@a145c06274c90bcb86ee1cd978ea5df0b5ec9acb#egg=ckw_csgomatches
 colorlog==6.10.1
+curl_cffi==0.16.3
 Django==6.0.2
 django-filter==25.2
 django-ical==1.9.2
@@ -27,6 +29,7 @@ oauthlib==3.3.1
 packaging==26.0
 propcache==0.4.1
 psycopg2-binary==2.9.11
+pycparser==3.12
 pyinstaller==6.18.0
 pyinstaller-hooks-contrib==2026.0
 pymemcache==4.0.0

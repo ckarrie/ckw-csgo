@@ -3,6 +3,8 @@ from rest_framework import serializers
 from django.apps import apps
 from django.utils import timezone
 
+from csgomatches.utils.streams import STREAM_LINK_TYPE, country_to_flag, normalize_stream_url, parse_stream_url
+
 from . import ser_objects
 
 class CSGOTournamentSerializer(serializers.ModelSerializer):
@@ -65,6 +67,27 @@ class CSGOMatchMapSerializer(serializers.ModelSerializer):
         fields = ['id', 'rounds_won_team_a', 'rounds_won_team_b', 'starting_at', 'map_pick_of', 'played_map', 'map_nr']
 
 
+class CSGOMatchStreamSerializer(serializers.ModelSerializer):
+    flag = serializers.CharField(source='link_flag', read_only=True)
+    platform = serializers.SerializerMethodField()
+    channel_name = serializers.SerializerMethodField()
+
+    def get_platform(self, obj):
+        return parse_stream_url(obj.url)[0]
+
+    def get_channel_name(self, obj):
+        return parse_stream_url(obj.url)[1]
+
+    class Meta:
+        model = apps.get_model('csgomatches.ExternalLink')
+        fields = ['id', 'url', 'title', 'flag', 'platform', 'channel_name']
+
+
+def get_match_stream_links(match):
+    # Filter in Python so a prefetched externallink_set is reused.
+    return [link for link in match.externallink_set.all() if link.link_type == STREAM_LINK_TYPE]
+
+
 class CSGOMatchSerializer(serializers.ModelSerializer):
     tournament = CSGOTournamentSerializer(read_only=True)
     lineup_a = CSGOLineupSerializer(read_only=True)
@@ -76,6 +99,10 @@ class CSGOMatchSerializer(serializers.ModelSerializer):
     block_voice_channel_display = serializers.SerializerMethodField(read_only=True, source='get_block_voice_channel_display')
     game = serializers.SerializerMethodField(read_only=True, source='get_game')
     has_ended = serializers.BooleanField(read_only=True)
+    streams = serializers.SerializerMethodField()
+
+    def get_streams(self, obj):
+        return CSGOMatchStreamSerializer(get_match_stream_links(obj), many=True).data
 
     def get_livescore_url(self, obj):
         if obj.hltv_match_id:
@@ -106,7 +133,7 @@ class CSGOMatchSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'tournament', 'lineup_a', 'lineup_b', 'slug', 'bestof', 'game',
             'first_map_at', 'last_map_end', 'cancelled', 'hltv_match_id', 'esea_match_id', 'livescore_url', 'html_detail_url', 'matchmaps',
-            'block_voice_channel_display', 'block_voice_channel', 'has_ended'
+            'block_voice_channel_display', 'block_voice_channel', 'has_ended', 'streams'
         ]
 
 
@@ -130,6 +157,42 @@ class CSGOMatchMapUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = apps.get_model('csgomatches.MatchMap')
         fields = ['map_nr', 'rounds_won_team_a', 'rounds_won_team_b', 'unplayed', 'played_map_name']
+
+
+class CSGOStreamInputSerializer(serializers.Serializer):
+    url = serializers.URLField(max_length=200)
+    country = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
+class CSGOMatchStreamsUpdateSerializer(serializers.ModelSerializer):
+    """Adds cast links (e.g. scraped from HLTV) to a match; existing links are kept untouched."""
+    streams = CSGOStreamInputSerializer(many=True, write_only=True)
+
+    def update(self, instance, validated_data):
+        existing_urls = {normalize_stream_url(link.url).lower() for link in get_match_stream_links(instance)}
+        for stream in validated_data['streams']:
+            url = normalize_stream_url(stream['url'])
+            if url.lower() in existing_urls:
+                continue
+            instance.externallink_set.create(
+                link_type=STREAM_LINK_TYPE,
+                url=url,
+                title=stream.get('title') or parse_stream_url(url)[1] or str(instance),
+                link_flag=country_to_flag(stream.get('country')),
+            )
+            existing_urls.add(url.lower())
+        return instance
+
+    def to_representation(self, instance):
+        return {
+            'id': instance.pk,
+            'streams': CSGOMatchStreamSerializer(get_match_stream_links(instance), many=True).data,
+        }
+
+    class Meta:
+        model = apps.get_model('csgomatches.Match')
+        fields = ['streams']
 
 
 class HLTVMapSerializer(serializers.Serializer):
