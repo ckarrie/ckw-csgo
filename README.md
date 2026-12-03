@@ -107,3 +107,10 @@ python wsb/manage.py runserver 0.0.0.0:9001
 Open Browser: 
 - Frontend: http://127.0.0.1:9001
 - Django-Admin: http://127.0.0.1:9001/admin/
+
+### HLTV match import
+
+In the Django admin match list, use **Aus HLTV-Link erstellen** to import a match.
+Teams are matched by HLTV ID first, then by a case-insensitive exact match against
+their name, long name, or alternative name. If the ID conflicts or the match is
+ambiguous, the import stops; correct the team records in the admin and try again.

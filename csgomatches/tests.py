@@ -322,7 +322,207 @@ class MatchStreamsApiTest(TestCase):
         self.assertEqual(self.match.externallink_set.filter(link_type='twitch_cast').count(), 1)
 
 
+class HLTVMatchImportTest(TestCase):
+    def test_import_reuses_teams_by_id_and_alternative_name(self):
+        from unittest.mock import patch
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_url
+
+        game = models.Game.objects.create(name='Counter-Strike', name_short='cs', slug='cs')
+        big = models.Team.objects.create(name='BIG Clan', hltv_id=7532)
+        impostor = models.Team.objects.create(name='BIG')
+        opponent = models.Team.objects.create(name='Opponent', name_alt='Nexus')
+        wrong_lineup = models.Lineup.objects.create(
+            team=impostor, game=game, active_from=timezone.now() - timezone.timedelta(days=1),
+        )
+        opponent_lineup = models.Lineup.objects.create(
+            team=opponent, game=game, active_from=timezone.now() - timezone.timedelta(days=1),
+        )
+        data = {
+            'match_id': 123, 'url': 'https://www.hltv.org/matches/123/match',
+            'team_names': ['BIG', 'nexus'], 'team_hltv_ids': [7532, 7187],
+            'event_name': 'Test', 'started_at': timezone.now(), 'bestof': 1, 'maps': [],
+        }
+        with patch('csgomatches.utils.scrapers.hltv.fetch_hltv_match', return_value=data):
+            match, _ = create_match_from_hltv_url(data['url'])
+
+        self.assertEqual(match.lineup_a.team, big)
+        self.assertNotEqual(match.lineup_a, wrong_lineup)
+        self.assertEqual(match.lineup_b, opponent_lineup)
+        opponent.refresh_from_db()
+        self.assertEqual(opponent.hltv_id, 7187)
+        self.assertEqual(models.Team.objects.count(), 3)
+
+    def test_import_rejects_conflicting_or_ambiguous_team_names_without_partial_changes(self):
+        from unittest.mock import patch
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_url
+
+        team = models.Team.objects.create(name='Nexus', hltv_id=999)
+        data = {
+            'match_id': 123, 'url': 'https://www.hltv.org/matches/123/match',
+            'team_names': ['BIG', 'Nexus'], 'team_hltv_ids': [7532, 7187],
+            'event_name': 'Test', 'started_at': timezone.now(), 'bestof': 1, 'maps': [],
+        }
+        with patch('csgomatches.utils.scrapers.hltv.fetch_hltv_match', return_value=data):
+            with self.assertRaisesMessage(ValueError, 'Nexus'):
+                create_match_from_hltv_url(data['url'])
+            self.assertEqual(models.Team.objects.count(), 1)
+            self.assertFalse(models.Match.objects.exists())
+
+            team.hltv_id = None
+            team.save()
+            models.Team.objects.create(name='Another', name_alt='Nexus')
+            with self.assertRaisesMessage(ValueError, 'Nexus'):
+                create_match_from_hltv_url(data['url'])
+            self.assertEqual(models.Team.objects.count(), 2)
+            self.assertFalse(models.Match.objects.exists())
+
+    def test_team_matching_without_id_and_duplicate_ids(self):
+        from csgomatches.utils.scrapers.hltv import resolve_hltv_team
+
+        team = models.Team.objects.create(name='BIG', name_long='Berlin International Gaming')
+        self.assertEqual(resolve_hltv_team('berlin international gaming', None), team)
+        first = models.Team.objects.create(name='One', hltv_id=42)
+        models.Team.objects.create(name='Two', hltv_id=42)
+        with self.assertRaisesMessage(ValueError, '42'):
+            resolve_hltv_team(first.name, 42)
+
+    def test_match_maps_follow_bestof_and_are_one_hour_apart(self):
+        from csgomatches.utils.scrapers.hltv import ensure_match_maps
+
+        game = models.Game.objects.create(name='Counter-Strike', name_short='cs', slug='cs')
+        team_a = models.Team.objects.create(name='BIG', hltv_id=7532)
+        team_b = models.Team.objects.create(name='Enemy')
+        lineup_a = models.Lineup.objects.create(team=team_a, game=game, active_from=timezone.now())
+        lineup_b = models.Lineup.objects.create(team=team_b, game=game, active_from=timezone.now())
+        tournament = models.Tournament.objects.create(name='Test')
+        started_at = timezone.now()
+        bo1 = models.Match.objects.create(
+            lineup_a=lineup_a, lineup_b=lineup_b, tournament=tournament,
+            bestof=1, first_map_at=started_at,
+        )
+        ensure_match_maps(bo1, 1, started_at)
+
+        self.assertEqual(bo1.matchmap_set.count(), 1)
+        bo3 = models.Match.objects.create(
+            lineup_a=lineup_a, lineup_b=lineup_b, tournament=tournament,
+            bestof=3, first_map_at=started_at,
+        )
+        ensure_match_maps(bo3, 3, started_at)
+
+        self.assertEqual(bo3.matchmap_set.count(), 3)
+        map_starts = list(
+            bo3.matchmap_set.order_by('map_nr').values_list('starting_at', flat=True)
+        )
+        self.assertEqual(
+            [(map_starts[index + 1] - map_starts[index]).total_seconds() for index in range(2)],
+            [3600, 3600],
+        )
+
+    def test_put_big_team_first_uses_configured_hltv_team_ids(self):
+        from csgomatches.utils.scrapers.hltv import HLTV_BIG_TEAM_IDS, put_big_team_first
+
+        big = models.Team.objects.create(name='BIG', hltv_id=7532)
+        academy = models.Team.objects.create(name='BIG Academy', hltv_id=10254)
+        equipa = models.Team.objects.create(name='BIG Equipa', hltv_id=11718)
+        enemy = models.Team.objects.create(name='Enemy')
+        game = models.Game.objects.create(name='Counter-Strike', name_short='cs', slug='cs')
+        big_lineup = models.Lineup.objects.create(team=big, game=game, active_from=timezone.now())
+        academy_lineup = models.Lineup.objects.create(team=academy, game=game, active_from=timezone.now())
+        equipa_lineup = models.Lineup.objects.create(team=equipa, game=game, active_from=timezone.now())
+        enemy_lineup = models.Lineup.objects.create(team=enemy, game=game, active_from=timezone.now())
+
+        self.assertEqual(HLTV_BIG_TEAM_IDS, {7532, 10254, 11718})
+        self.assertEqual(
+            put_big_team_first([enemy_lineup, big_lineup]),
+            [big_lineup, enemy_lineup],
+        )
+        self.assertEqual(
+            put_big_team_first([enemy_lineup, academy_lineup]),
+            [academy_lineup, enemy_lineup],
+        )
+        self.assertEqual(
+            put_big_team_first([enemy_lineup, equipa_lineup]),
+            [equipa_lineup, enemy_lineup],
+        )
+
+    def test_extract_hltv_match_id_accepts_only_match_urls(self):
+        from csgomatches.utils.scrapers.hltv import extract_hltv_match_id
+
+        self.assertEqual(
+            extract_hltv_match_id('https://www.hltv.org/matches/2391234/big-vs-faze'),
+            2391234,
+        )
+        self.assertIsNone(extract_hltv_match_id('https://example.com/matches/2391234/match'))
+        self.assertIsNone(extract_hltv_match_id('https://www.hltv.org/team/7532/big'))
+
+    def test_create_match_from_hltv_url_creates_related_objects_once(self):
+        from datetime import datetime, timezone as dt_timezone
+        from unittest.mock import patch
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_url
+
+        data = {
+            'match_id': 2391234,
+            'url': 'https://www.hltv.org/matches/2391234/match',
+            'team_names': ['BIG', 'FaZe'],
+            'team_hltv_ids': [7532, 6667],
+            'event_name': 'IEM Test',
+            'started_at': datetime(2026, 12, 10, 18, 0, tzinfo=dt_timezone.utc),
+            'bestof': 3,
+            'maps': [
+                {'name': 'Mirage', 'map_nr': 1},
+                {'name': 'Inferno', 'map_nr': 2},
+                {'name': 'Nuke', 'map_nr': 3},
+            ],
+        }
+        with patch('csgomatches.utils.scrapers.hltv.fetch_hltv_match', return_value=data):
+            match, created = create_match_from_hltv_url(data['url'])
+            existing, created_again = create_match_from_hltv_url(data['url'])
+
+        self.assertTrue(created)
+        self.assertFalse(created_again)
+        self.assertEqual(existing.pk, match.pk)
+        self.assertEqual(match.hltv_match_id, '2391234')
+        self.assertEqual(match.lineup_a.team.name, 'BIG')
+        self.assertEqual(match.lineup_b.team.name, 'FaZe')
+        self.assertEqual(match.matchmap_set.count(), 3)
+        self.assertEqual(match.externallink_set.filter(link_type='hltv_match').count(), 1)
+
+
 class HLTVStreamParserTest(TestCase):
+    def test_stream_preferences_filter_new_imports_without_removing_existing_links(self):
+        import importlib.util
+        import os
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location(
+            'WSB_Proxy', os.path.join(os.path.dirname(__file__), 'apps', 'WSB_Proxy.py'))
+        wsb_proxy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wsb_proxy)
+
+        def stream(host, channel, title, country='de'):
+            return {'url': f'https://{host}/{channel}', 'title': title, 'country': country}
+
+        english = stream('kick.com', 'journey', 'JOURNEY', 'world')
+        french = stream('twitch.tv', 'croissantstrike', 'Croissant Strike', 'fr')
+        red = stream('twitch.tv', 'redcs', 'red')
+        twitch = stream('twitch.tv', 'zonixxcs', ' Zonixx ')
+        kick = stream('kick.com', 'zonixx', 'zonixx')
+        kick_only = stream('kick.com', 'another', 'Another caster')
+        streams = [english, french, red, kick, twitch, kick_only]
+        self.assertEqual(wsb_proxy.select_hltv_streams(streams), [red, twitch, kick_only])
+        self.assertEqual(wsb_proxy.select_hltv_streams([english, french]), [english, french])
+        self.assertEqual(wsb_proxy.select_hltv_streams([]), [])
+        self.assertEqual(wsb_proxy.select_hltv_streams([
+            stream('kick.com', 'same', ''), stream('twitch.tv', 'same', ''),
+        ]), [stream('twitch.tv', 'same', '')])
+
+        proxy = wsb_proxy.WSBProxy(sync_streams=False)
+        match = {'id': 42, 'hltv_match_id': 123, 'streams': [english, red]}
+        with patch.object(proxy, 'fetch_hltv_streams', return_value=streams), \
+                patch.object(proxy, 'update_wannspieltbig_streams') as update:
+            proxy.sync_hltv_streams([match])
+        update.assert_called_once_with(42, [twitch, kick_only])
+        self.assertEqual(match['streams'], [english, red])
+
     def test_parse_hltv_streams_reads_country_url_title_and_viewers(self):
         import importlib.util
         import os
@@ -347,3 +547,30 @@ class HLTVStreamParserTest(TestCase):
             'title': 'red', 'viewers': 995,
         }])
         self.assertEqual(stream_key('https://twitch.tv/RedCS/'), stream_key('https://www.twitch.tv/redcs'))
+
+    def test_select_stream_matches_uses_seven_day_window_not_only_today(self):
+        import importlib.util
+        import os
+        from datetime import datetime, timedelta, timezone as dt_timezone
+        spec = importlib.util.spec_from_file_location(
+            'WSB_Proxy', os.path.join(os.path.dirname(__file__), 'apps', 'WSB_Proxy.py'))
+        wsb_proxy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wsb_proxy)
+        proxy = wsb_proxy.WSBProxy(sync_streams=False)
+        now = datetime.now(dt_timezone.utc)
+        big = wsb_proxy.HLTV_BIG_TEAMS_IDS[0]
+
+        def match(match_id, days, **extra):
+            return {'id': match_id, 'hltv_match_id': 100 + match_id,
+                    'first_map_at': (now + timedelta(days=days)).isoformat(),
+                    'lineup_a': {'team': {'hltv_id': big}}, 'lineup_b': {'team': {'hltv_id': 1}}, **extra}
+
+        selected = proxy.select_stream_matches([
+            match(1, 0.1), match(2, 5), match(3, 9), match(4, 1, has_ended=True),
+            match(5, 1, hltv_match_id=None), {**match(6, 1), 'lineup_a': {'team': {'hltv_id': 1}}},
+        ])
+
+        self.assertEqual([m['id'] for m in selected], [1, 2])
+        proxy.streams_fetched_at[2] = proxy.streams_fetched_at[1] = __import__('time').time() - 1000
+        self.assertFalse(proxy.streams_refresh_due(match(2, 5)))
+        self.assertTrue(proxy.streams_refresh_due(match(1, 0.1)))  # within 24h: 15 min interval

@@ -6,7 +6,7 @@ import sys
 from socketio import SimpleClient, Client, exceptions as socketio_exceptions
 import argparse
 from random_user_agent.user_agent import UserAgent
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
@@ -36,6 +36,9 @@ HLTV_MATCH_URL = "https://www.hltv.org/matches/{hltv_match_id}/match"
 # Refresh intervals for the HLTV stream list per match (seconds)
 HLTV_STREAMS_REFRESH_LIVE = 120
 HLTV_STREAMS_REFRESH_UPCOMING = 900
+HLTV_STREAMS_REFRESH_LATER = 3600
+# Casts are synced for matches starting within this many days
+HLTV_STREAMS_WINDOW_DAYS = 7
 HLTV_BIG_TEAMS_IDS = [
     7532, # BIG Main
     10254, # BIG Academy
@@ -96,6 +99,24 @@ def parse_hltv_streams(html):
     return streams
 
 
+def select_hltv_streams(streams):
+    """Prefer German casts, then Twitch over Kick for the same caster."""
+    german_streams = [stream for stream in streams if stream.get('country', '').lower() == 'de']
+    candidates = german_streams or streams
+
+    def caster_key(stream):
+        return (stream.get('title') or '').strip().casefold() or stream_key(stream['url'])[1]
+
+    twitch_casters = {
+        caster_key(stream) for stream in candidates
+        if stream_key(stream['url'])[0] == 'twitch.tv'
+    }
+    return [
+        stream for stream in candidates
+        if stream_key(stream['url'])[0] != 'kick.com' or caster_key(stream) not in twitch_casters
+    ]
+
+
 class WSBProxy:
     def __init__(self, auth_user=None, auth_pass=None, faceit_api_key=None, test_hltv_match_id=None, sync_streams=True):
         self.auth_user = auth_user
@@ -119,6 +140,24 @@ class WSBProxy:
             logger.error(f"Error fetching matches: {e}")
             return None
         
+    def select_stream_matches(self, matches):
+        """Unended BIG matches with an HLTV ID that start within the stream window (unlike the live-score filter, not only today)."""
+        now = datetime.now(timezone.utc)
+        horizon = now + timedelta(days=HLTV_STREAMS_WINDOW_DAYS)
+        selected = []
+        for match in matches:
+            if match.get('has_ended') or not match.get('hltv_match_id') or not match.get('first_map_at'):
+                continue
+            team_ids = [((match.get(lineup) or {}).get('team') or {}).get('hltv_id') for lineup in ('lineup_a', 'lineup_b')]
+            if not any(team_id in HLTV_BIG_TEAMS_IDS for team_id in team_ids):
+                continue
+            first_map_at = datetime.fromisoformat(match['first_map_at'])
+            if first_map_at.tzinfo is None:
+                first_map_at = first_map_at.astimezone()
+            if first_map_at <= horizon:
+                selected.append(match)
+        return selected
+
     def filter_wsb_matches(self, matches):
         #print(" [filter_wsb_matches] === Scores @ Wannspieltbig.de ===")
         hltv_matches = []
@@ -332,10 +371,17 @@ class WSBProxy:
         last_fetch = self.streams_fetched_at.get(match['id'])
         if last_fetch is None:
             return True
-        interval = HLTV_STREAMS_REFRESH_UPCOMING
+        interval = HLTV_STREAMS_REFRESH_LATER
         first_map_at_str = match.get('first_map_at')
-        if first_map_at_str and datetime.fromisoformat(first_map_at_str) <= datetime.now(timezone.utc):
-            interval = HLTV_STREAMS_REFRESH_LIVE
+        if first_map_at_str:
+            first_map_at = datetime.fromisoformat(first_map_at_str)
+            if first_map_at.tzinfo is None:
+                first_map_at = first_map_at.astimezone()
+            until_start = first_map_at - datetime.now(timezone.utc)
+            if until_start <= timedelta(0):
+                interval = HLTV_STREAMS_REFRESH_LIVE
+            elif until_start <= timedelta(days=1):
+                interval = HLTV_STREAMS_REFRESH_UPCOMING
         return time.time() - last_fetch >= interval
 
     def sync_hltv_streams(self, hltv_matches):
@@ -347,7 +393,7 @@ class WSBProxy:
             if not hltv_streams:
                 continue
             known = {stream_key(s.get('url')) for s in match.get('streams', [])}
-            new_streams = [s for s in hltv_streams if stream_key(s['url']) not in known]
+            new_streams = [s for s in select_hltv_streams(hltv_streams) if stream_key(s['url']) not in known]
             if new_streams:
                 self.update_wannspieltbig_streams(match['id'], new_streams)
             else:
@@ -477,7 +523,7 @@ class WSBProxy:
 
             # Step 5: Add casts listed on HLTV (e.g. German co-streams) to WSB
             if self.sync_streams:
-                self.sync_hltv_streams(hltv_matches)
+                self.sync_hltv_streams(self.select_stream_matches(wsb_matches or []))
             end_time = time.time()
             elapsed_time = end_time - start_time
             logger.info(f"Loop iteration took {elapsed_time:.2f} seconds. Sleeping for {interval} seconds before next fetch. Stop with Ctrl+C.")

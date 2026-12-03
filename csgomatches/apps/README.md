@@ -30,8 +30,14 @@ usage: WSB_Proxy.2026.1.1.bin [-h] [--interval INTERVAL] --auth_user AUTH_USER -
 
 ### Stream (cast) sync
 
-For today's BIG matches with an HLTV match ID the proxy reads the stream list of the HLTV match page
-(every 2 minutes once the match has started, otherwise every 15 minutes) and adds casts that are
+For all unended BIG matches with an HLTV match ID starting within the next 7 days (not only today, unlike
+the live-score sync) the proxy reads the stream list of the HLTV match page (every 2 minutes once the
+match has started, every 15 minutes within 24 hours before the start, otherwise hourly) and adds casts that are
 missing on WSB via `PUT /api/match_streams/<match_id>/` (staff Basic Auth). Existing links are never
 changed or removed. HLTV is protected by Cloudflare, so this requires `curl_cffi`; without it the
 stream sync is disabled with a warning.
+
+New imports use only German casts if HLTV lists any; otherwise all languages remain eligible.
+If the same caster (matched by the HLTV display name, case-insensitively) is listed on both Twitch
+and Kick, only the Twitch cast is imported. Without a display name, the channel name is used.
+These rules do not remove previously stored links.

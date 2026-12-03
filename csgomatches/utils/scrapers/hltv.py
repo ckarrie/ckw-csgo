@@ -1,15 +1,275 @@
 import asyncio
 import json
 import logging
+import re
+from datetime import datetime, timedelta, timezone as dt_timezone
+from urllib.parse import urlparse
 
 import requests
 import websockets
 from bs4 import BeautifulSoup
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
 
 from ... import models
 
 
 logger = logging.getLogger(__name__)
+
+
+HLTV_MATCH_URL_RE = re.compile(r'/matches/(?P<id>\d+)/')
+HLTV_BIG_TEAM_IDS = {7532, 10254, 11718}
+
+
+def put_big_team_first(lineups: list) -> list:
+    if len(lineups) != 2:
+        return lineups
+    if lineups[1].team.hltv_id in HLTV_BIG_TEAM_IDS:
+        return [lineups[1], lineups[0]]
+    return lineups
+
+
+def ensure_match_maps(match, bestof: int, started_at, maps: list | None = None) -> None:
+    map_names_by_nr = {
+        map_data['map_nr']: map_data['name']
+        for map_data in (maps or [])
+        if map_data.get('map_nr') and map_data.get('name')
+    }
+    base_start = started_at or timezone.now()
+
+    for map_nr in range(1, bestof + 1):
+        existing_map = match.matchmap_set.filter(map_nr=map_nr).first()
+        if existing_map:
+            continue
+
+        played_map = None
+        map_name = map_names_by_nr.get(map_nr)
+        if map_name:
+            played_map, _ = models.Map.objects.get_or_create(
+                name=map_name,
+                defaults={'cs_name': 'de_' + map_name.lower()},
+            )
+
+        models.MatchMap.objects.create(
+            match=match,
+            played_map=played_map,
+            starting_at=base_start + timedelta(hours=map_nr - 1),
+            rounds_won_team_a=0,
+            rounds_won_team_b=0,
+            map_nr=map_nr,
+        )
+
+
+def extract_hltv_match_id(url: str) -> int | None:
+    if not url:
+        return None
+    parsed = urlparse(str(url).strip())
+    if parsed.netloc and parsed.netloc.lower() not in ('hltv.org', 'www.hltv.org'):
+        return None
+    match = HLTV_MATCH_URL_RE.search(parsed.path)
+    if match:
+        return int(match.group('id'))
+    return None
+
+
+def fetch_hltv_match(url: str) -> dict:
+    match_id = extract_hltv_match_id(url)
+    if not match_id:
+        raise ValueError('Bitte einen gültigen HLTV-Match-Link verwenden.')
+
+    canonical_url = f'https://www.hltv.org/matches/{match_id}/match'
+    try:
+        from curl_cffi import requests as cffi_requests
+        response = cffi_requests.get(canonical_url, timeout=15, impersonate='chrome')
+    except ImportError:
+        response = requests.get(canonical_url, timeout=15)
+    response.raise_for_status()
+
+    soup = BeautifulSoup(response.text, 'html.parser')
+    team_elements = [
+        soup.select_one('.team1-gradient'),
+        soup.select_one('.team2-gradient'),
+    ]
+    teams = []
+    team_ids = []
+    for team_element in team_elements:
+        name = ''
+        hltv_id = None
+        if team_element:
+            name_element = team_element.select_one('.teamName') or team_element.select_one('[class*="team"]')
+            name = name_element.get_text(' ', strip=True) if name_element else ''
+            team_link = team_element.select_one('a[href*="/team/"]')
+            if team_link:
+                team_match = re.search(r'/team/(?P<id>\d+)/', team_link.get('href', ''))
+                if team_match:
+                    hltv_id = int(team_match.group('id'))
+            logo = team_element.select_one('img[src*="/team/logo/"]')
+            if logo:
+                logo_match = re.search(r'/team/logo/(?P<id>\d+)', logo.get('src', ''))
+                if logo_match:
+                    hltv_id = int(logo_match.group('id'))
+        teams.append(name)
+        team_ids.append(hltv_id)
+
+    if not teams[0] or not teams[1]:
+        title = soup.select_one('meta[property="og:title"]')
+        title_text = title.get('content', '') if title else soup.title.get_text(strip=True) if soup.title else ''
+        title_match = re.match(r'\s*(.+?)\s+vs\s+(.+?)(?:\s*[|·]|$)', title_text, re.I)
+        if title_match:
+            teams = [title_match.group(1).strip(), title_match.group(2).strip()]
+
+    event_element = soup.select_one('.timeAndEvent .event a') or soup.select_one('.event.text-ellipsis') or soup.select_one('.eventName')
+    event_name = event_element.get_text(' ', strip=True) if event_element else ''
+    if not event_name:
+        event_meta = soup.select_one('meta[property="og:description"]')
+        event_name = event_meta.get('content', '').strip() if event_meta else ''
+    if not event_name:
+        event_name = f'HLTV Match {match_id}'
+
+    time_element = soup.select_one('.time[data-unix]')
+    started_at = None
+    if time_element:
+        try:
+            unix = int(time_element.get('data-unix'))
+            if unix > 10_000_000_000:
+                unix /= 1000
+            started_at = datetime.fromtimestamp(unix, tz=dt_timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            started_at = None
+
+    bestof = 3
+    format_element = soup.select_one('.best-of')
+    format_text = format_element.get_text(' ', strip=True) if format_element else ''
+    if not format_text:
+        format_text = ' '.join(soup.stripped_strings)
+    format_match = re.search(r'\b(?:BO|Best of)\s*(1|2|3|5)\b', format_text, re.I)
+    if format_match:
+        bestof = int(format_match.group(1))
+
+    maps = []
+    for index, holder in enumerate(soup.select('.mapholder'), start=1):
+        if 'simulated-map' in holder.get('class', []):
+            continue
+        map_element = holder.select_one('.mapname')
+        map_name = map_element.get_text(' ', strip=True) if map_element else ''
+        if not map_name:
+            minimap = holder.select_one('img.minimap')
+            map_name = minimap.get('alt', '').strip() if minimap else ''
+        if map_name and map_name.lower() not in ('tba', 'tbd'):
+            maps.append({'name': map_name, 'map_nr': index})
+
+    if not teams[0] or not teams[1]:
+        raise ValueError('Die Teams konnten auf der HLTV-Seite nicht gefunden werden.')
+
+    return {
+        'match_id': match_id,
+        'url': canonical_url,
+        'team_names': teams,
+        'team_hltv_ids': team_ids,
+        'event_name': event_name,
+        'started_at': started_at,
+        'bestof': bestof,
+        'maps': maps,
+    }
+
+
+def resolve_hltv_team(name: str, hltv_id: int | None) -> models.Team:
+    if hltv_id:
+        by_id = list(models.Team.objects.filter(hltv_id=hltv_id)[:2])
+        if len(by_id) > 1:
+            raise ValueError(f'Mehrere Teams haben die HLTV-ID {hltv_id}; bitte im Admin korrigieren.')
+        if by_id:
+            return by_id[0]
+
+    by_name = list(models.Team.objects.filter(
+        Q(name__iexact=name) | Q(name_long__iexact=name) | Q(name_alt__iexact=name)
+    )[:2])
+    if len(by_name) > 1:
+        raise ValueError(f'Der Teamname "{name}" ist mehrdeutig; bitte im Admin korrigieren.')
+    if by_name:
+        team = by_name[0]
+        if hltv_id and team.hltv_id and team.hltv_id != hltv_id:
+            raise ValueError(
+                f'Team "{name}" hat die HLTV-ID {team.hltv_id}, nicht {hltv_id}; '
+                'bitte im Admin korrigieren.'
+            )
+        if hltv_id and not team.hltv_id:
+            team.hltv_id = hltv_id
+            team.save(update_fields=['hltv_id'])
+        return team
+    return models.Team.objects.create(name=name, hltv_id=hltv_id)
+
+
+@transaction.atomic
+def create_match_from_hltv_url(url: str):
+    data = fetch_hltv_match(url)
+    existing = models.Match.objects.filter(hltv_match_id=str(data['match_id'])).first()
+    if existing:
+        models.ExternalLink.objects.get_or_create(
+            match=existing,
+            url=data['url'],
+            defaults={'link_type': 'hltv_match', 'title': str(existing)},
+        )
+        if existing.lineup_b and existing.lineup_b.team.hltv_id in HLTV_BIG_TEAM_IDS:
+            existing.lineup_a, existing.lineup_b = existing.lineup_b, existing.lineup_a
+            existing.save(update_fields=['lineup_a', 'lineup_b'])
+        ensure_match_maps(existing, data['bestof'], data['started_at'], data['maps'])
+        return existing, False
+
+    game = models.Game.objects.filter(slug='cs').first()
+    if not game:
+        game = models.Game.objects.filter(name__iexact='Counter-Strike').first()
+    if not game:
+        game = models.Game.objects.create(name='Counter-Strike', name_short='cs', slug='counter-strike')
+
+    tournament, _ = models.Tournament.objects.get_or_create(
+        name=data['event_name'],
+        defaults={'name_hltv': data['event_name']},
+    )
+    if not tournament.name_hltv:
+        tournament.name_hltv = data['event_name']
+        tournament.save(update_fields=['name_hltv'])
+
+    started_at = data['started_at']
+    lineups = []
+    for name, hltv_id in zip(data['team_names'], data['team_hltv_ids']):
+        team = resolve_hltv_team(name, hltv_id)
+        if any(lineup.team_id == team.pk for lineup in lineups):
+            raise ValueError(f'Beide HLTV-Teams wurden dem Team "{team.name}" zugeordnet.')
+
+        lineup = None
+        if started_at:
+            lineup = team.lineup_set.active_lineups(ref_dt=started_at).first()
+        if not lineup:
+            lineup = team.lineup_set.filter(is_active=True).first()
+        if not lineup:
+            lineup = models.Lineup.objects.create(
+                team=team,
+                game=game,
+                active_from=started_at or timezone.now(),
+                is_active=True,
+            )
+        lineups.append(lineup)
+
+    lineups = put_big_team_first(lineups)
+
+    match = models.Match.objects.create(
+        tournament=tournament,
+        lineup_a=lineups[0],
+        lineup_b=lineups[1],
+        bestof=data['bestof'],
+        first_map_at=started_at,
+        hltv_match_id=str(data['match_id']),
+    )
+    models.ExternalLink.objects.create(
+        match=match,
+        link_type='hltv_match',
+        title=str(match),
+        url=data['url'],
+    )
+    ensure_match_maps(match, data['bestof'], started_at, data['maps'])
+    return match, True
 
 
 def get_hltv_team_name_from_id(hltv_id: int):
