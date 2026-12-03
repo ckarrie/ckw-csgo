@@ -97,11 +97,13 @@ class Lineup(models.Model):
 
     def get_previous_lineup(self) -> 'Lineup | None':
         return self.team.lineup_set.filter(
+            game=self.game,
             active_from__lt=self.active_from
         ).order_by('-active_from').first()
 
     def get_next_lineup(self) -> 'Lineup | None':
         return self.team.lineup_set.filter(
+            game=self.game,
             active_from__gt=self.active_from
         ).order_by('active_from').first()
 

@@ -18,7 +18,7 @@ setup(
     packages=['csgomatches'],
     install_requires=[
         'django>=5.1',
-        'requests',
+        'requests', 'curl_cffi>=0.16.3',
         'psycopg2-binary', 'bs4', 'python-dateutil', 'pymemcache',
         'django_ical', 'websocket_client', 'djangorestframework', 'websockets',
         'python-twitter'

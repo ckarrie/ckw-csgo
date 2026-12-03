@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 
 HLTV_MATCH_URL_RE = re.compile(r'/matches/(?P<id>\d+)/')
 HLTV_BIG_TEAM_IDS = {7532, 10254, 11718}
+HLTV_TEAM_NAME_ALIASES = {7187: ('Nexus Gaming',)}
+
+
+class HLTVFetchError(Exception):
+    pass
 
 
 def put_big_team_first(lineups: list) -> list:
@@ -81,10 +86,22 @@ def fetch_hltv_match(url: str) -> dict:
     canonical_url = f'https://www.hltv.org/matches/{match_id}/match'
     try:
         from curl_cffi import requests as cffi_requests
+        from curl_cffi.requests.exceptions import RequestException as CurlRequestException
+    except ImportError as exc:
+        raise HLTVFetchError(
+            'HLTV-Import benötigt curl_cffi. Bitte die Abhängigkeit in der '
+            'Python-Umgebung des Servers installieren und den Dienst neu starten.'
+        ) from exc
+    try:
         response = cffi_requests.get(canonical_url, timeout=15, impersonate='chrome')
-    except ImportError:
-        response = requests.get(canonical_url, timeout=15)
-    response.raise_for_status()
+        if response.status_code == 403:
+            raise HLTVFetchError(
+                'HLTV hat die Anfrage mit HTTP 403 abgelehnt. '
+                'Der Serverzugriff ist möglicherweise durch Cloudflare eingeschränkt.'
+            )
+        response.raise_for_status()
+    except CurlRequestException as exc:
+        raise HLTVFetchError(f'HLTV-Seite konnte nicht abgerufen werden: {exc}') from exc
 
     soup = BeautifulSoup(response.text, 'html.parser')
     team_elements = [
@@ -175,16 +192,30 @@ def fetch_hltv_match(url: str) -> dict:
 
 
 def resolve_hltv_team(name: str, hltv_id: int | None) -> models.Team:
+    aliases = HLTV_TEAM_NAME_ALIASES.get(hltv_id, ())
     if hltv_id:
         by_id = list(models.Team.objects.filter(hltv_id=hltv_id)[:2])
         if len(by_id) > 1:
             raise ValueError(f'Mehrere Teams haben die HLTV-ID {hltv_id}; bitte im Admin korrigieren.')
         if by_id:
+            for alias in aliases:
+                if models.Team.objects.filter(
+                    Q(name__iexact=alias) | Q(name_long__iexact=alias) | Q(name_alt__iexact=alias)
+                ).exclude(pk=by_id[0].pk).exists():
+                    raise ValueError(
+                        f'Die HLTV-ID {hltv_id} und der Teamname "{alias}" gehören zu '
+                        'verschiedenen Teams; bitte im Admin korrigieren.'
+                    )
             return by_id[0]
 
-    by_name = list(models.Team.objects.filter(
-        Q(name__iexact=name) | Q(name_long__iexact=name) | Q(name_alt__iexact=name)
-    )[:2])
+    names = (name, *aliases)
+    name_query = Q()
+    for candidate in names:
+        name_query |= (
+            Q(name__iexact=candidate) | Q(name_long__iexact=candidate) |
+            Q(name_alt__iexact=candidate)
+        )
+    by_name = list(models.Team.objects.filter(name_query)[:2])
     if len(by_name) > 1:
         raise ValueError(f'Der Teamname "{name}" ist mehrdeutig; bitte im Admin korrigieren.')
     if by_name:
@@ -239,10 +270,11 @@ def create_match_from_hltv_url(url: str):
             raise ValueError(f'Beide HLTV-Teams wurden dem Team "{team.name}" zugeordnet.')
 
         lineup = None
+        game_lineups = team.lineup_set.filter(game=game)
         if started_at:
-            lineup = team.lineup_set.active_lineups(ref_dt=started_at).first()
+            lineup = game_lineups.active_lineups(ref_dt=started_at).first()
         if not lineup:
-            lineup = team.lineup_set.filter(is_active=True).first()
+            lineup = game_lineups.filter(is_active=True).first()
         if not lineup:
             lineup = models.Lineup.objects.create(
                 team=team,

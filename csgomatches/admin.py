@@ -236,11 +236,11 @@ class MatchAdmin(admin.ModelAdmin):
 
         form = HLTVLinkForm(request.POST or None)
         if request.method == 'POST' and form.is_valid():
-            from csgomatches.utils.scrapers.hltv import create_match_from_hltv_url
+            from csgomatches.utils.scrapers.hltv import HLTVFetchError, create_match_from_hltv_url
             import requests
             try:
                 match, created = create_match_from_hltv_url(form.cleaned_data['hltv_url'])
-            except (ValueError, requests.RequestException) as exc:
+            except (ValueError, HLTVFetchError, requests.RequestException) as exc:
                 messages.error(request, str(exc))
             except Exception as exc:
                 messages.error(request, f'HLTV-Match konnte nicht importiert werden: {exc}')

@@ -323,6 +323,123 @@ class MatchStreamsApiTest(TestCase):
 
 
 class HLTVMatchImportTest(TestCase):
+    def test_import_uses_counter_strike_lineup_and_known_nexus_alias(self):
+        from unittest.mock import patch
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_url
+
+        cs = models.Game.objects.create(name='Counter-Strike', name_short='cs', slug='cs')
+        rocket = models.Game.objects.create(name='Rocket League', name_short='rl', slug='rl')
+        big = models.Team.objects.create(name='BIG', hltv_id=7532)
+        nexus = models.Team.objects.create(name='Nexus Gaming')
+        now = timezone.now()
+        cs_big = models.Lineup.objects.create(team=big, game=cs, active_from=now - timezone.timedelta(days=10))
+        rocket_big = models.Lineup.objects.create(team=big, game=rocket, active_from=now - timezone.timedelta(days=1))
+        cs_nexus = models.Lineup.objects.create(team=nexus, game=cs, active_from=now - timezone.timedelta(days=10))
+        data = {
+            'match_id': 123, 'url': 'https://www.hltv.org/matches/123/match',
+            'team_names': ['BIG', 'Nexus'], 'team_hltv_ids': [7532, 7187],
+            'event_name': 'Test', 'started_at': now, 'bestof': 1, 'maps': [],
+        }
+        with patch('csgomatches.utils.scrapers.hltv.fetch_hltv_match', return_value=data):
+            match, _ = create_match_from_hltv_url(data['url'])
+
+        self.assertEqual(match.lineup_a, cs_big)
+        self.assertEqual(match.lineup_b, cs_nexus)
+        nexus.refresh_from_db()
+        rocket_big.refresh_from_db()
+        self.assertEqual(nexus.hltv_id, 7187)
+        self.assertTrue(rocket_big.is_active)
+        self.assertEqual(models.Team.objects.count(), 2)
+
+    def test_import_creates_cs_lineup_without_disabling_other_games(self):
+        from unittest.mock import patch
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_url
+
+        cs = models.Game.objects.create(name='Counter-Strike', name_short='cs', slug='cs')
+        rocket = models.Game.objects.create(name='Rocket League', name_short='rl', slug='rl')
+        big = models.Team.objects.create(name='BIG', hltv_id=7532)
+        now = timezone.now()
+        rocket_lineup = models.Lineup.objects.create(
+            team=big, game=rocket, active_from=now - timezone.timedelta(days=1),
+        )
+        data = {
+            'match_id': 123, 'url': 'https://www.hltv.org/matches/123/match',
+            'team_names': ['BIG', 'Opponent'], 'team_hltv_ids': [7532, 42],
+            'event_name': 'Test', 'started_at': now, 'bestof': 1, 'maps': [],
+        }
+        with patch('csgomatches.utils.scrapers.hltv.fetch_hltv_match', return_value=data):
+            match, _ = create_match_from_hltv_url(data['url'])
+        rocket_lineup.refresh_from_db()
+        self.assertEqual(match.lineup_a.game, cs)
+        self.assertTrue(rocket_lineup.is_active)
+
+    def test_nexus_alias_is_limited_to_its_hltv_id_and_rejects_ambiguity(self):
+        from csgomatches.utils.scrapers.hltv import resolve_hltv_team
+
+        models.Team.objects.create(name='Nexus Gaming')
+        other = resolve_hltv_team('Nexus', 999)
+        self.assertEqual(other.name, 'Nexus')
+        self.assertEqual(other.hltv_id, 999)
+        with self.assertRaisesMessage(ValueError, 'mehrdeutig'):
+            resolve_hltv_team('Nexus', 7187)
+
+    def test_existing_nexus_duplicate_requires_manual_id_correction(self):
+        from csgomatches.utils.scrapers.hltv import resolve_hltv_team
+
+        duplicate = models.Team.objects.create(name='Nexus', hltv_id=7187)
+        nexus = models.Team.objects.create(name='Nexus Gaming')
+        with self.assertRaisesMessage(ValueError, 'verschiedenen Teams'):
+            resolve_hltv_team('Nexus', 7187)
+        duplicate.hltv_id = None
+        duplicate.save()
+        nexus.hltv_id = 7187
+        nexus.save()
+        self.assertEqual(resolve_hltv_team('Nexus', 7187), nexus)
+
+    def test_lineup_activity_remains_scoped_to_same_game(self):
+        cs = models.Game.objects.create(name='Counter-Strike', name_short='cs', slug='cs')
+        rocket = models.Game.objects.create(name='Rocket League', name_short='rl', slug='rl')
+        team = models.Team.objects.create(name='BIG')
+        now = timezone.now()
+        old_cs = models.Lineup.objects.create(team=team, game=cs, active_from=now - timezone.timedelta(days=3))
+        rocket_lineup = models.Lineup.objects.create(team=team, game=rocket, active_from=now - timezone.timedelta(days=2))
+        new_cs = models.Lineup.objects.create(team=team, game=cs, active_from=now - timezone.timedelta(days=1))
+        old_cs.refresh_from_db()
+        rocket_lineup.refresh_from_db()
+        self.assertFalse(old_cs.is_active)
+        self.assertTrue(new_cs.is_active)
+        self.assertTrue(rocket_lineup.is_active)
+        self.assertEqual(old_cs.get_next_lineup(), new_cs)
+        self.assertIsNone(rocket_lineup.get_next_lineup())
+
+    def test_missing_curl_cffi_does_not_silently_use_requests(self):
+        from unittest.mock import patch
+        from csgomatches.utils.scrapers.hltv import HLTVFetchError, fetch_hltv_match
+
+        with patch.dict('sys.modules', {'curl_cffi': None}), \
+                patch('csgomatches.utils.scrapers.hltv.requests.get') as fallback:
+            with self.assertRaisesMessage(HLTVFetchError, 'benötigt curl_cffi'):
+                fetch_hltv_match('https://www.hltv.org/matches/123/match')
+        fallback.assert_not_called()
+
+    def test_hltv_403_is_reported_without_claiming_a_cause(self):
+        from unittest.mock import Mock, patch
+        from csgomatches.utils.scrapers.hltv import HLTVFetchError, fetch_hltv_match
+
+        response = Mock(status_code=403)
+        with patch('curl_cffi.requests.get', return_value=response):
+            with self.assertRaisesMessage(HLTVFetchError, 'HTTP 403'):
+                fetch_hltv_match('https://www.hltv.org/matches/123/match')
+
+    def test_hltv_network_error_is_reported(self):
+        from unittest.mock import patch
+        from curl_cffi.requests.exceptions import RequestException
+        from csgomatches.utils.scrapers.hltv import HLTVFetchError, fetch_hltv_match
+
+        with patch('curl_cffi.requests.get', side_effect=RequestException('timeout')):
+            with self.assertRaisesMessage(HLTVFetchError, 'timeout'):
+                fetch_hltv_match('https://www.hltv.org/matches/123/match')
+
     def test_import_reuses_teams_by_id_and_alternative_name(self):
         from unittest.mock import patch
         from csgomatches.utils.scrapers.hltv import create_match_from_hltv_url

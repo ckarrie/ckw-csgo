@@ -114,3 +114,8 @@ In the Django admin match list, use **Aus HLTV-Link erstellen** to import a matc
 Teams are matched by HLTV ID first, then by a case-insensitive exact match against
 their name, long name, or alternative name. If the ID conflicts or the match is
 ambiguous, the import stops; correct the team records in the admin and try again.
+HLTV team 7187 ("Nexus") also matches the known name "Nexus Gaming". Lineups are
+selected for Counter-Strike only; existing matches are not reassigned on reimport.
+The server's Python environment needs `curl_cffi`; after installing dependencies,
+restart the application service. HLTV may still deny requests from a server IP
+with HTTP 403, even when `curl_cffi` is installed.
