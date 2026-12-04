@@ -606,6 +606,58 @@ class HLTVMatchImportTest(TestCase):
 
 
 @override_settings(ROOT_URLCONF='csgomatches.urls')
+class MatchAdminGameFilterTest(TestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create_superuser('admin', 'admin@example.com', 'test-password'))
+        self.cs = models.Game.objects.create(name='Counter-Strike', name_short='cs', slug='cs')
+        self.rl = models.Game.objects.create(name='Rocket League', name_short='rl', slug='rl')
+        team = models.Team.objects.create(name='BIG')
+        now = timezone.now()
+        self.cs_lineup = models.Lineup.objects.create(team=team, game=self.cs, active_from=now)
+        self.rl_lineup = models.Lineup.objects.create(
+            team=team, game=self.rl, active_from=now - timezone.timedelta(days=1),
+        )
+        self.unknown_lineup = models.Lineup.objects.create(
+            team=team, game=None, active_from=now - timezone.timedelta(days=2),
+        )
+        self.url = reverse('admin:csgomatches_match_changelist')
+
+    def match(self, name, lineup_a=None, lineup_b=None):
+        return models.Match.objects.create(
+            tournament=models.Tournament.objects.create(name=name),
+            lineup_a=lineup_a, lineup_b=lineup_b, bestof=1,
+        )
+
+    def test_game_filter_uses_match_game_and_replaces_lineup_filters(self):
+        cs_match = self.match('CS', self.cs_lineup, self.cs_lineup)
+        fallback_match = self.match('Fallback', self.unknown_lineup, self.cs_lineup)
+        no_a_match = self.match('No A', lineup_b=self.cs_lineup)
+        rl_match = self.match('RL', self.rl_lineup, self.cs_lineup)
+        unknown_match = self.match('Unknown', self.unknown_lineup)
+
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        filters = response.context['cl'].filter_specs
+        self.assertEqual(len(filters), 1)
+        self.assertEqual(filters[0].title, 'Game')
+        self.assertEqual(set(filters[0].lookup_choices), {(self.cs.pk, 'Counter-Strike'), (self.rl.pk, 'Rocket League')})
+        self.assertEqual(response.context['cl'].queryset.count(), 5)
+
+        cs_response = self.client.get(self.url, {'game': self.cs.pk})
+        self.assertEqual(
+            set(cs_response.context['cl'].queryset.values_list('pk', flat=True)),
+            {cs_match.pk, fallback_match.pk, no_a_match.pk},
+        )
+        rl_response = self.client.get(self.url, {'game': self.rl.pk})
+        self.assertEqual(set(rl_response.context['cl'].queryset.values_list('pk', flat=True)), {rl_match.pk})
+        self.assertNotIn(unknown_match.pk, cs_response.context['cl'].queryset.values_list('pk', flat=True))
+
+    def test_invalid_game_filter_is_rejected(self):
+        response = self.client.get(self.url, {'game': 'invalid'})
+        self.assertEqual(response.status_code, 302)
+
+
+@override_settings(ROOT_URLCONF='csgomatches.urls')
 class HLTVImportQueueTest(TestCase):
     def setUp(self):
         import base64

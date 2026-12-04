@@ -1,7 +1,8 @@
 from django.contrib import admin, messages
+from django.contrib.admin.options import IncorrectLookupParameters
 from django import forms
 from django.core.exceptions import PermissionDenied
-from django.db.models import Case, IntegerField, Value, When
+from django.db.models import Case, IntegerField, Q, Value, When
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
@@ -197,10 +198,29 @@ class LineupAdmin(admin.ModelAdmin):
     get_is_active.boolean = True
 
 
+class MatchGameFilter(admin.SimpleListFilter):
+    title = 'Game'
+    parameter_name = 'game'
+
+    def lookups(self, request, model_admin):
+        return models.Game.objects.order_by('name', 'pk').values_list('pk', 'name')
+
+    def queryset(self, request, queryset):
+        value = self.value()
+        if value is None:
+            return queryset
+        if value not in {str(pk) for pk, _ in self.lookup_choices}:
+            raise IncorrectLookupParameters('Ungültiges Game.')
+        return queryset.filter(
+            Q(lineup_a__game_id=value) |
+            Q(lineup_a__game__isnull=True, lineup_b__game_id=value)
+        )
+
+
 class MatchAdmin(admin.ModelAdmin):
     change_list_template = 'admin/csgomatches/match/change_list.html'
     list_display = ['tournament', 'lineup_a', 'lineup_b', 'bestof', 'first_map_at', 'overall_score', 'slug', ]
-    list_filter = ['lineup_a', 'lineup_b']
+    list_filter = [MatchGameFilter]
     search_fields = ['lineup_b__team__name', 'lineup_b__team__name_long', 'tournament__name']
     autocomplete_fields = ['lineup_a', 'lineup_b', 'tournament']
     inlines = [MatchMapInline, ExternalLinkInline]

@@ -108,6 +108,9 @@ Open Browser:
 - Frontend: http://127.0.0.1:9001
 - Django-Admin: http://127.0.0.1:9001/admin/
 
+The match list can be filtered by game. It uses lineup A's game when available,
+otherwise lineup B's game.
+
 ### HLTV match import
 
 In the Django admin match list, use **Aus HLTV-Link erstellen** to queue an import.
