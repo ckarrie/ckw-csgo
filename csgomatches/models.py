@@ -324,6 +324,32 @@ class Match(models.Model):
             return request.build_absolute_uri(url)
 
 
+class HLTVImportJob(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Wartet auf Proxy'
+        PROCESSING = 'processing', 'In Bearbeitung'
+        COMPLETED = 'completed', 'Abgeschlossen'
+        FAILED = 'failed', 'Fehlgeschlagen'
+
+    hltv_match_id = models.CharField(max_length=20)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    claim_token = models.UUIDField(null=True, blank=True)
+    match = models.ForeignKey(Match, null=True, blank=True, on_delete=models.SET_NULL)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['hltv_match_id'],
+                condition=models.Q(status__in=['pending', 'processing']),
+                name='unique_active_hltv_import',
+            ),
+        ]
+
+
 class MatchMap(models.Model):
     match = models.ForeignKey(Match, on_delete=models.CASCADE)
     played_map = models.ForeignKey(Map, on_delete=models.CASCADE, null=True, blank=True)

@@ -1,8 +1,13 @@
+import uuid
+
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.template.loader import render_to_string
 from django.views.decorators.cache import cache_page
-from rest_framework import viewsets, mixins, pagination, views, routers, renderers, permissions, authentication
+from django.db import transaction
+from django.db.models import Q
+from rest_framework import viewsets, mixins, pagination, views, routers, renderers, permissions, authentication, serializers, status
+from rest_framework.decorators import action
 from django.apps import apps
 from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
@@ -165,6 +170,68 @@ class MatchStreamsUpdateView(CSGOView, mixins.RetrieveModelMixin, mixins.UpdateM
     authentication_classes = (authentication.BasicAuthentication, )
     queryset = apps.get_model('csgomatches.Match').objects.all()
     serializer_class = ser.CSGOMatchStreamsUpdateSerializer
+
+
+class HLTVImportResultSerializer(serializers.Serializer):
+    token = serializers.UUIDField()
+    html = serializers.CharField(required=False, allow_blank=False, max_length=1500000)
+    error = serializers.CharField(required=False, allow_blank=False, max_length=1000)
+
+    def validate(self, attrs):
+        if ('html' in attrs) == ('error' in attrs):
+            raise serializers.ValidationError('Either html or error is required.')
+        return attrs
+
+
+class HLTVImportJobView(CSGOView, viewsets.ViewSet):
+    authentication_classes = (authentication.BasicAuthentication,)
+    permission_classes = (permissions.IsAdminUser,)
+
+    @action(detail=False, methods=['post'])
+    def claim(self, request):
+        job_model = apps.get_model('csgomatches.HLTVImportJob')
+        now = timezone.now()
+        with transaction.atomic():
+            job = job_model.objects.select_for_update().filter(
+                Q(status=job_model.Status.PENDING) |
+                Q(status=job_model.Status.PROCESSING, claimed_at__lt=now - timezone.timedelta(minutes=5))
+            ).order_by('created_at', 'pk').first()
+            if not job:
+                return Response({'job': None})
+            job.status = job_model.Status.PROCESSING
+            job.claimed_at = now
+            job.claim_token = uuid.uuid4()
+            job.save(update_fields=['status', 'claimed_at', 'claim_token', 'updated_at'])
+            return Response({'job': {
+                'id': job.pk, 'hltv_match_id': job.hltv_match_id, 'token': str(job.claim_token),
+            }})
+
+    @action(detail=True, methods=['post'])
+    def finish(self, request, pk=None):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data, parse_hltv_match
+
+        serializer = HLTVImportResultSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        job_model = apps.get_model('csgomatches.HLTVImportJob')
+        with transaction.atomic():
+            job = job_model.objects.select_for_update().filter(pk=pk).first()
+            if not job:
+                return Response({'detail': 'Importauftrag nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+            if job.status != job_model.Status.PROCESSING or job.claim_token != serializer.validated_data['token']:
+                return Response({'detail': 'Importauftrag nicht mehr reserviert.'}, status=status.HTTP_409_CONFLICT)
+            error = serializer.validated_data.get('error')
+            if not error:
+                try:
+                    data = parse_hltv_match(serializer.validated_data['html'], int(job.hltv_match_id))
+                    job.match, _ = create_match_from_hltv_data(data)
+                except ValueError as exc:
+                    error = str(exc)
+            job.error = error or ''
+            job.status = job_model.Status.FAILED if error else job_model.Status.COMPLETED
+            job.claim_token = None
+            job.save(update_fields=['status', 'match', 'error', 'claim_token', 'updated_at'])
+            return Response({'status': job.status, 'error': job.error})
+
 
 class FaceitProLeagueMatchesView(CSGOView, viewsets.ViewSet):
     serializer_class = ser.FaceitProLeagueMatchesSerializer

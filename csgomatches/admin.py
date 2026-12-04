@@ -1,6 +1,7 @@
 from django.contrib import admin, messages
 from django import forms
-from django.shortcuts import redirect, render
+from django.core.exceptions import PermissionDenied
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
 from django.utils.safestring import mark_safe
 
@@ -217,6 +218,11 @@ class MatchAdmin(admin.ModelAdmin):
                 self.admin_site.admin_view(self.create_from_hltv_view),
                 name='csgomatches_match_create_from_hltv',
             ),
+            path(
+                'hltv-import/<int:job_id>/',
+                self.admin_site.admin_view(self.hltv_import_status_view),
+                name='csgomatches_match_hltv_import_status',
+            ),
         ]
         return custom_urls + urls
 
@@ -228,6 +234,9 @@ class MatchAdmin(admin.ModelAdmin):
         return super().changelist_view(request, extra_context=extra_context)
 
     def create_from_hltv_view(self, request):
+        if not self.has_add_permission(request):
+            raise PermissionDenied
+
         class HLTVLinkForm(forms.Form):
             hltv_url = forms.URLField(
                 label='HLTV-Link',
@@ -236,28 +245,38 @@ class MatchAdmin(admin.ModelAdmin):
 
         form = HLTVLinkForm(request.POST or None)
         if request.method == 'POST' and form.is_valid():
-            from csgomatches.utils.scrapers.hltv import HLTVFetchError, create_match_from_hltv_url
-            import requests
-            try:
-                match, created = create_match_from_hltv_url(form.cleaned_data['hltv_url'])
-            except (ValueError, HLTVFetchError, requests.RequestException) as exc:
-                messages.error(request, str(exc))
-            except Exception as exc:
-                messages.error(request, f'HLTV-Match konnte nicht importiert werden: {exc}')
+            from csgomatches.utils.scrapers.hltv import extract_hltv_match_id
+            match_id = extract_hltv_match_id(form.cleaned_data['hltv_url'])
+            if not match_id or len(str(match_id)) > 20:
+                form.add_error('hltv_url', 'Bitte einen gültigen HLTV-Match-Link verwenden.')
             else:
-                if created:
-                    messages.success(request, f'Match "{match}" wurde aus HLTV erstellt.')
-                else:
-                    messages.info(request, f'Match "{match}" existiert bereits.')
-                return redirect('admin:csgomatches_match_change', match.pk)
+                job, _ = models.HLTVImportJob.objects.get_or_create(
+                    hltv_match_id=str(match_id),
+                    status__in=[models.HLTVImportJob.Status.PENDING, models.HLTVImportJob.Status.PROCESSING],
+                    defaults={'status': models.HLTVImportJob.Status.PENDING},
+                )
+                return redirect('admin:csgomatches_match_hltv_import_status', job.pk)
 
         context = {
             **self.admin_site.each_context(request),
             'opts': self.model._meta,
             'form': form,
             'title': 'Match aus HLTV-Link erstellen',
+            'recent_jobs': models.HLTVImportJob.objects.order_by('-created_at', '-pk')[:20],
         }
         return render(request, 'admin/csgomatches/match/create_from_hltv.html', context)
+
+    def hltv_import_status_view(self, request, job_id):
+        if not self.has_add_permission(request):
+            raise PermissionDenied
+        job = get_object_or_404(models.HLTVImportJob, pk=job_id)
+        context = {
+            **self.admin_site.each_context(request),
+            'opts': self.model._meta,
+            'title': 'HLTV-Import',
+            'job': job,
+        }
+        return render(request, 'admin/csgomatches/match/hltv_import_status.html', context)
 
 
 class PlayerAdmin(admin.ModelAdmin):

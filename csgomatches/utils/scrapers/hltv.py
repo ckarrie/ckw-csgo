@@ -103,7 +103,12 @@ def fetch_hltv_match(url: str) -> dict:
     except CurlRequestException as exc:
         raise HLTVFetchError(f'HLTV-Seite konnte nicht abgerufen werden: {exc}') from exc
 
-    soup = BeautifulSoup(response.text, 'html.parser')
+    return parse_hltv_match(response.text, match_id)
+
+
+def parse_hltv_match(html: str, match_id: int) -> dict:
+    canonical_url = f'https://www.hltv.org/matches/{match_id}/match'
+    soup = BeautifulSoup(html, 'html.parser')
     team_elements = [
         soup.select_one('.team1-gradient'),
         soup.select_one('.team2-gradient'),
@@ -232,9 +237,12 @@ def resolve_hltv_team(name: str, hltv_id: int | None) -> models.Team:
     return models.Team.objects.create(name=name, hltv_id=hltv_id)
 
 
-@transaction.atomic
 def create_match_from_hltv_url(url: str):
-    data = fetch_hltv_match(url)
+    return create_match_from_hltv_data(fetch_hltv_match(url))
+
+
+@transaction.atomic
+def create_match_from_hltv_data(data: dict):
     existing = models.Match.objects.filter(hltv_match_id=str(data['match_id'])).first()
     if existing:
         models.ExternalLink.objects.get_or_create(

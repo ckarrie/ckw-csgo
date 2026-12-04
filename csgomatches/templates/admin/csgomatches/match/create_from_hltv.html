@@ -11,6 +11,7 @@
 
 {% block content %}
 <div id="content-main">
+  <p>Der WSB-Proxy bearbeitet den Import beim nächsten Durchlauf. Falls er nicht läuft, bleibt der Auftrag gespeichert.</p>
   <form method="post">
     {% csrf_token %}
     <fieldset class="module aligned">
@@ -20,5 +21,13 @@
       <input type="submit" value="Match aus HLTV erstellen" class="default">
     </div>
   </form>
+  {% if recent_jobs %}
+  <h2>Letzte Importaufträge</h2>
+  <ul>
+    {% for job in recent_jobs %}
+    <li><a href="{% url 'admin:csgomatches_match_hltv_import_status' job.pk %}">HLTV {{ job.hltv_match_id }} – {{ job.get_status_display }}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
 </div>
 {% endblock %}

@@ -605,6 +605,140 @@ class HLTVMatchImportTest(TestCase):
         self.assertEqual(match.externallink_set.filter(link_type='hltv_match').count(), 1)
 
 
+@override_settings(ROOT_URLCONF='csgomatches.urls')
+class HLTVImportQueueTest(TestCase):
+    def setUp(self):
+        import base64
+
+        self.user = User.objects.create_superuser('importer', 'importer@example.com', 'test-password')
+        self.client.force_login(self.user)
+        self.auth = {'HTTP_AUTHORIZATION': 'Basic ' + base64.b64encode(b'importer:test-password').decode()}
+        self.url = reverse('admin:csgomatches_match_create_from_hltv')
+        self.claim_url = reverse('hltv_import-claim')
+        self.hltv_url = 'https://www.hltv.org/matches/2400722/big-vs-nexus'
+
+    def enqueue(self):
+        response = self.client.post(self.url, {'hltv_url': self.hltv_url})
+        self.assertEqual(response.status_code, 302)
+        return models.HLTVImportJob.objects.filter(
+            hltv_match_id='2400722', status__in=['pending', 'processing'],
+        ).get()
+
+    def claim(self):
+        return self.client.post(self.claim_url, data={}, content_type='application/json', **self.auth)
+
+    def finish(self, job_id, payload):
+        return self.client.post(
+            reverse('hltv_import-finish', args=[job_id]), data=payload,
+            content_type='application/json', **self.auth,
+        )
+
+    def test_queue_deduplicates_and_is_visible_while_proxy_is_offline(self):
+        job = self.enqueue()
+        self.enqueue()
+        self.assertEqual(models.HLTVImportJob.objects.count(), 1)
+        self.assertEqual(job.status, models.HLTVImportJob.Status.PENDING)
+        response = self.client.get(reverse('admin:csgomatches_match_hltv_import_status', args=[job.pk]))
+        self.assertContains(response, 'Wartet auf Proxy')
+        self.assertContains(response, 'bleibt gespeichert')
+        self.assertEqual(Client().post(self.claim_url).status_code, 401)
+
+    def test_claim_result_creates_match_and_rejects_replayed_results(self):
+        job = self.enqueue()
+        claimed = self.claim().json()['job']
+        self.assertEqual(claimed['id'], job.pk)
+        self.assertIsNone(self.claim().json()['job'])
+        html = (
+            '<div class="team1-gradient"><a href="/team/7532/big"><div class="teamName">BIG</div></a></div>'
+            '<div class="team2-gradient"><a href="/team/7187/nexus"><div class="teamName">Nexus</div></a></div>'
+            '<div class="timeAndEvent"><div class="time" data-unix="1796385600000"></div>'
+            '<div class="event"><a>ROG JOURNEY Winter 2026</a></div></div>'
+            '<div class="best-of">Best of 3</div>'
+        )
+        response = self.finish(job.pk, {'token': claimed['token'], 'html': html})
+        self.assertEqual(response.status_code, 200)
+        job.refresh_from_db()
+        self.assertEqual(job.status, job.Status.COMPLETED)
+        self.assertEqual(job.match.lineup_a.team.hltv_id, 7532)
+        self.assertEqual(job.match.lineup_b.team.hltv_id, 7187)
+        self.assertEqual(job.match.matchmap_set.count(), 3)
+        self.assertEqual(self.finish(job.pk, {'token': claimed['token'], 'html': html}).status_code, 409)
+        self.assertEqual(models.Match.objects.count(), 1)
+
+    def test_invalid_page_fails_without_creating_a_match(self):
+        job = self.enqueue()
+        claimed = self.claim().json()['job']
+        response = self.finish(job.pk, {'token': claimed['token'], 'html': '<title>Access denied</title>'})
+        self.assertEqual(response.status_code, 200)
+        job.refresh_from_db()
+        self.assertEqual(job.status, job.Status.FAILED)
+        self.assertIn('Teams', job.error)
+        self.assertFalse(models.Match.objects.exists())
+
+    def test_stale_claim_is_recovered_and_old_token_is_rejected(self):
+        job = self.enqueue()
+        first = self.claim().json()['job']
+        models.HLTVImportJob.objects.filter(pk=job.pk).update(
+            claimed_at=timezone.now() - timezone.timedelta(minutes=6),
+        )
+        second = self.claim().json()['job']
+        self.assertNotEqual(first['token'], second['token'])
+        self.assertEqual(self.finish(job.pk, {'token': first['token'], 'error': 'old'}).status_code, 409)
+        self.assertEqual(self.finish(job.pk, {'token': second['token'], 'error': 'HLTV HTTP 403'}).status_code, 200)
+        job.refresh_from_db()
+        self.assertEqual(job.status, job.Status.FAILED)
+        self.assertEqual(job.error, 'HLTV HTTP 403')
+        self.assertContains(self.client.get(reverse('admin:csgomatches_match_hltv_import_status', args=[job.pk])), 'HLTV HTTP 403')
+        self.enqueue()
+        self.assertEqual(models.HLTVImportJob.objects.count(), 2)
+
+    def test_proxy_fetches_and_submits_job(self):
+        import importlib.util
+        import os
+        from unittest.mock import Mock, patch
+        from urllib.parse import urlparse
+
+        job = self.enqueue()
+        spec = importlib.util.spec_from_file_location(
+            'WSB_Proxy', os.path.join(os.path.dirname(__file__), 'apps', 'WSB_Proxy.py'))
+        proxy_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(proxy_module)
+        proxy = proxy_module.WSBProxy('importer', 'test-password', sync_streams=False)
+
+        def post(url, **kwargs):
+            response = self.client.post(
+                urlparse(url).path, data=kwargs.get('json', {}),
+                content_type='application/json', **self.auth,
+            )
+            result = Mock()
+            result.raise_for_status.side_effect = lambda: self.assertEqual(response.status_code, 200)
+            result.json.return_value = response.json()
+            return result
+
+        html = (
+            '<div class="team1-gradient"><a href="/team/7532/big"><div class="teamName">BIG</div></a></div>'
+            '<div class="team2-gradient"><a href="/team/7187/nexus"><div class="teamName">Nexus</div></a></div>'
+            '<div class="timeAndEvent"><div class="time" data-unix="1796385600000"></div>'
+            '<div class="event"><a>ROG JOURNEY Winter 2026</a></div></div>'
+            '<div class="best-of">Best of 3</div>'
+        )
+        with patch.object(proxy_module.requests, 'post', side_effect=post), \
+                patch.object(proxy_module.cffi_requests, 'get', return_value=Mock(status_code=200, text=html)):
+            proxy.process_hltv_import()
+        job.refresh_from_db()
+        self.assertEqual(job.status, job.Status.COMPLETED)
+        self.assertEqual(job.match.hltv_match_id, '2400722')
+
+        failed_job = self.enqueue()
+        with patch.object(proxy_module.requests, 'post', side_effect=post), \
+                patch.object(proxy_module.cffi_requests, 'get', return_value=Mock(status_code=403)):
+            proxy.process_hltv_import()
+        failed_job.refresh_from_db()
+        self.assertEqual(failed_job.status, failed_job.Status.FAILED)
+        self.assertIn('HTTP 403', failed_job.error)
+        self.assertEqual(models.Match.objects.count(), 1)
+
+
 class HLTVStreamParserTest(TestCase):
     def test_stream_preferences_filter_new_imports_without_removing_existing_links(self):
         import importlib.util

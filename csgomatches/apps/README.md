@@ -41,3 +41,12 @@ New imports use only German casts if HLTV lists any; otherwise all languages rem
 If the same caster (matched by the HLTV display name, case-insensitively) is listed on both Twitch
 and Kick, only the Twitch cast is imported. Without a display name, the channel name is used.
 These rules do not remove previously stored links.
+
+### HLTV match imports
+
+The admin queues match imports; WSB_Proxy claims at most one job per loop, fetches
+the HLTV page with `curl_cffi`, and submits it to the staff-authenticated WSB API.
+An offline proxy leaves jobs pending; interrupted claims can be picked up again
+after five minutes. A 403 or other fetch failure is displayed in the admin and
+is not automatically retried. `--no_streams` does not disable match imports.
+Deploy the server changes and migrations, then rebuild and restart WSB_Proxy.

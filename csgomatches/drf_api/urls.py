@@ -11,4 +11,5 @@ router.register(r'match_upcoming', views.MatchUpcomingViewSet, basename='match_u
 router.register(r'match_livescore', views.HLTVLiveScoreViewSet, basename='match_livescore')
 router.register(r'matchmap_update', views.MatchMapUpdateView, basename='matchmap_update')
 router.register(r'match_streams', views.MatchStreamsUpdateView, basename='match_streams')
+router.register(r'hltv_import', views.HLTVImportJobView, basename='hltv_import')
 router.register(r'fpl', views.FaceitProLeagueMatchesView, basename='fpl')

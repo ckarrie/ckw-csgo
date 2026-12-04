@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 try:
     # HLTV match pages sit behind Cloudflare; curl_cffi impersonates a browser TLS fingerprint.
     from curl_cffi import requests as cffi_requests
+    from curl_cffi.requests.exceptions import RequestException as CurlRequestException
 except ImportError:
     cffi_requests = None
 
@@ -32,6 +33,7 @@ DEBUG = False
 WSB_API_MATCHES_URL = "https://wannspieltbig.de/api/match_upcoming/?game=cs"
 WSB_API_MATCHMAP_UPDATE_URL = "https://wannspieltbig.de/api/matchmap_update/"
 WSB_API_MATCH_STREAMS_URL = "https://wannspieltbig.de/api/match_streams/"
+WSB_API_HLTV_IMPORT_URL = "https://wannspieltbig.de/api/hltv_import/"
 HLTV_MATCH_URL = "https://www.hltv.org/matches/{hltv_match_id}/match"
 # Refresh intervals for the HLTV stream list per match (seconds)
 HLTV_STREAMS_REFRESH_LIVE = 120
@@ -139,6 +141,52 @@ class WSBProxy:
         except requests.RequestException as e:
             logger.error(f"Error fetching matches: {e}")
             return None
+
+    def process_hltv_import(self):
+        auth = (self.auth_user, self.auth_pass)
+        try:
+            response = requests.post(f'{WSB_API_HLTV_IMPORT_URL}claim/', auth=auth, timeout=10)
+            response.raise_for_status()
+            job = response.json()['job']
+        except (requests.RequestException, ValueError, KeyError) as e:
+            logger.error("Could not claim HLTV import: %s", e)
+            return
+        if not job:
+            return
+
+        try:
+            job_id, hltv_match_id, token = job['id'], job['hltv_match_id'], job['token']
+        except (KeyError, TypeError) as e:
+            logger.error("Invalid HLTV import job from WSB: %s", e)
+            return
+        payload = {'token': token}
+        if cffi_requests is None:
+            payload['error'] = 'Der WSB-Proxy benötigt curl_cffi für den HLTV-Import.'
+        else:
+            url = HLTV_MATCH_URL.format(hltv_match_id=hltv_match_id)
+            try:
+                page = cffi_requests.get(url, impersonate='chrome', timeout=20)
+                if page.status_code != 200:
+                    payload['error'] = f'HLTV hat die Anfrage mit HTTP {page.status_code} beantwortet.'
+                elif len(json.dumps({'token': token, 'html': page.text}).encode('utf-8')) > 1500000:
+                    payload['error'] = 'Die HLTV-Seite ist zu groß für den Import.'
+                else:
+                    payload['html'] = page.text
+            except CurlRequestException as e:
+                payload['error'] = f'HLTV-Seite konnte nicht abgerufen werden: {e}'[:1000]
+        try:
+            response = requests.post(
+                f"{WSB_API_HLTV_IMPORT_URL}{job_id}/finish/",
+                auth=auth, json=payload, timeout=30,
+            )
+            response.raise_for_status()
+            result = response.json()
+            if result['status'] == 'failed':
+                logger.error("HLTV import %s failed: %s", job_id, result['error'])
+            else:
+                logger.info("HLTV import %s completed.", job_id)
+        except (requests.RequestException, ValueError, KeyError) as e:
+            logger.error("Could not submit HLTV import %s: %s", job_id, e)
         
     def select_stream_matches(self, matches):
         """Unended BIG matches with an HLTV ID that start within the stream window (unlike the live-score filter, not only today)."""
@@ -477,6 +525,7 @@ class WSBProxy:
         while True:
             start_time = time.time()
             logger.info("=== WSB Proxy Loop ===")
+            self.process_hltv_import()
             # Step 1: Fetch matches from Wannspieltbig.de
             wsb_matches = self.fetch_wannspieltbig_matches()            
             hltv_matches, faceit_matches = [], []
