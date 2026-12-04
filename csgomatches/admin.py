@@ -1,8 +1,10 @@
 from django.contrib import admin, messages
 from django import forms
 from django.core.exceptions import PermissionDenied
+from django.db.models import Case, IntegerField, Value, When
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
+from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 
 from . import models
@@ -231,6 +233,7 @@ class MatchAdmin(admin.ModelAdmin):
         extra_context['create_from_hltv_url'] = reverse(
             'admin:csgomatches_match_create_from_hltv'
         )
+        extra_context['show_hltv_import'] = self.has_add_permission(request)
         return super().changelist_view(request, extra_context=extra_context)
 
     def create_from_hltv_view(self, request):
@@ -279,6 +282,64 @@ class MatchAdmin(admin.ModelAdmin):
         return render(request, 'admin/csgomatches/match/hltv_import_status.html', context)
 
 
+class HLTVImportJobAdmin(admin.ModelAdmin):
+    list_display = ['id', 'match_id_link', 'status', 'created_at', 'updated_at', 'result']
+    list_display_links = None
+    list_filter = ['status']
+    search_fields = ['hltv_match_id']
+    list_per_page = 50
+    actions = None
+    fields = ['hltv_match_id', 'status', 'created_at', 'updated_at', 'claimed_at', 'match', 'error']
+    readonly_fields = fields
+
+    def changelist_view(self, request, extra_context=None):
+        context = {'title': 'HLTV-Importwarteschlange', **(extra_context or {})}
+        return super().changelist_view(request, extra_context=context)
+
+    def get_ordering(self, request):
+        return [
+            Case(
+                When(status__in=[models.HLTVImportJob.Status.PENDING, models.HLTVImportJob.Status.PROCESSING], then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            ),
+            'created_at',
+            'pk',
+        ]
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.has_perm('csgomatches.add_match')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.display(description='HLTV-Match-ID', ordering='hltv_match_id')
+    def match_id_link(self, obj):
+        return format_html(
+            '<a href="{}">{}</a>',
+            reverse('admin:csgomatches_match_hltv_import_status', args=[obj.pk]),
+            obj.hltv_match_id,
+        )
+
+    @admin.display(description='Ergebnis')
+    def result(self, obj):
+        if obj.error:
+            return obj.error
+        if obj.match_id:
+            return format_html(
+                '<a href="{}">Match #{}</a>',
+                reverse('admin:csgomatches_match_change', args=[obj.match_id]),
+                obj.match_id,
+            )
+        return '–'
+
+
 class PlayerAdmin(admin.ModelAdmin):
     list_display = ['__str__', 'ingame_name', 'first_name', 'last_name']
     search_fields = ['ingame_name', 'first_name', 'last_name']
@@ -318,6 +379,7 @@ admin.site.register(models.LineupPlayer, LineupPlayerAdmin)
 admin.site.register(models.ExternalLink, ExternalLinkAdmin)
 admin.site.register(models.Map)
 admin.site.register(models.Match, MatchAdmin)
+admin.site.register(models.HLTVImportJob, HLTVImportJobAdmin)
 admin.site.register(models.MatchMap, MatchMapAdmin)
 admin.site.register(models.Player, PlayerAdmin)
 admin.site.register(models.PlayerRole)

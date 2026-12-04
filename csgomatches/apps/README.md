@@ -44,9 +44,13 @@ These rules do not remove previously stored links.
 
 ### HLTV match imports
 
+![HLTV match import with local WSB proxy](hltv-match-import.png)
+
 The admin queues match imports; WSB_Proxy claims at most one job per loop, fetches
 the HLTV page with `curl_cffi`, and submits it to the staff-authenticated WSB API.
 An offline proxy leaves jobs pending; interrupted claims can be picked up again
 after five minutes. A 403 or other fetch failure is displayed in the admin and
 is not automatically retried. `--no_streams` does not disable match imports.
+The match admin links to a read-only import queue with status filters, search,
+timestamps, and links to individual results.
 Deploy the server changes and migrations, then rebuild and restart WSB_Proxy.

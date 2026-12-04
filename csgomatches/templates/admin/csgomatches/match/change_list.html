@@ -1,8 +1,13 @@
 {% extends "admin/change_list.html" %}
 
 {% block object-tools-items %}
+  {% if show_hltv_import %}
+  <li>
+    <a href="{% url 'admin:csgomatches_hltvimportjob_changelist' %}">HLTV-Importwarteschlange</a>
+  </li>
   <li>
     <a href="{{ create_from_hltv_url }}" class="addlink">Aus HLTV-Link erstellen</a>
   </li>
+  {% endif %}
   {{ block.super }}
 {% endblock %}

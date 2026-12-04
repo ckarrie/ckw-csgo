@@ -643,6 +643,61 @@ class HLTVImportQueueTest(TestCase):
         self.assertContains(response, 'bleibt gespeichert')
         self.assertEqual(Client().post(self.claim_url).status_code, 401)
 
+    def test_queue_admin_lists_all_jobs_and_filters_status(self):
+        queue_url = reverse('admin:csgomatches_hltvimportjob_changelist')
+        pending = self.enqueue()
+        failed = models.HLTVImportJob.objects.create(
+            hltv_match_id='1000002', status=models.HLTVImportJob.Status.FAILED, error='HLTV HTTP 403',
+        )
+        models.HLTVImportJob.objects.create(
+            hltv_match_id='1000003', status=models.HLTVImportJob.Status.PROCESSING,
+        )
+        models.HLTVImportJob.objects.create(
+            hltv_match_id='1000004', status=models.HLTVImportJob.Status.COMPLETED,
+        )
+        for i in range(21):
+            models.HLTVImportJob.objects.create(hltv_match_id=str(1100000 + i))
+
+        response = self.client.get(queue_url)
+        self.assertContains(response, 'HLTV-Importwarteschlange')
+        self.assertContains(response, '2400722')
+        self.assertContains(response, '1100020')
+        self.assertContains(response, 'Wartet auf Proxy')
+        self.assertContains(response, 'In Bearbeitung')
+        self.assertContains(response, 'Abgeschlossen')
+        self.assertContains(response, 'HLTV HTTP 403')
+        self.assertContains(response, reverse('admin:csgomatches_match_hltv_import_status', args=[failed.pk]))
+        self.assertContains(self.client.get(reverse('admin:csgomatches_match_changelist')), queue_url)
+        jobs = list(response.context['cl'].result_list)
+        self.assertEqual(jobs[0], pending)
+        self.assertEqual(jobs[1].status, models.HLTVImportJob.Status.PROCESSING)
+        self.assertEqual(jobs[-1].status, models.HLTVImportJob.Status.COMPLETED)
+        filtered = self.client.get(queue_url, {'status__exact': 'pending'})
+        self.assertContains(filtered, pending.hltv_match_id)
+        self.assertNotContains(filtered, failed.hltv_match_id)
+
+    def test_queue_admin_respects_permissions_and_never_exposes_claim_token(self):
+        import uuid
+        from django.contrib.auth.models import Permission
+
+        token = uuid.uuid4()
+        job = models.HLTVImportJob.objects.create(
+            hltv_match_id='2400722', status=models.HLTVImportJob.Status.PROCESSING, claim_token=token,
+        )
+        queue_url = reverse('admin:csgomatches_hltvimportjob_changelist')
+        detail_url = reverse('admin:csgomatches_hltvimportjob_change', args=[job.pk])
+        staff = User.objects.create_user('staff', is_staff=True)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(queue_url).status_code, 403)
+        staff.user_permissions.add(Permission.objects.get(codename='add_match', content_type__app_label='csgomatches'))
+        self.client.force_login(staff)
+        self.assertContains(self.client.get(queue_url), '2400722')
+        self.assertNotContains(self.client.get(detail_url), str(token))
+        self.assertEqual(self.client.post(detail_url, {'status': 'completed'}).status_code, 403)
+        self.assertEqual(self.client.post(reverse('admin:csgomatches_hltvimportjob_delete', args=[job.pk])).status_code, 403)
+        job.refresh_from_db()
+        self.assertEqual(job.status, job.Status.PROCESSING)
+
     def test_claim_result_creates_match_and_rejects_replayed_results(self):
         job = self.enqueue()
         claimed = self.claim().json()['job']

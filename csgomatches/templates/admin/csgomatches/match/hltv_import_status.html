@@ -17,6 +17,7 @@
 {% endblock %}
 
 {% block content %}
+<p><a href="{% url 'admin:csgomatches_hltvimportjob_changelist' %}">HLTV-Importwarteschlange anzeigen</a></p>
 <p>HLTV-Match-ID: {{ job.hltv_match_id }}</p>
 <p>Status: {{ job.get_status_display }}</p>
 {% if job.status == 'pending' %}

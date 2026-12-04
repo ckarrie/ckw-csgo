@@ -11,6 +11,7 @@
 
 {% block content %}
 <div id="content-main">
+  <p><a href="{% url 'admin:csgomatches_hltvimportjob_changelist' %}">HLTV-Importwarteschlange anzeigen</a></p>
   <p>Der WSB-Proxy bearbeitet den Import beim nächsten Durchlauf. Falls er nicht läuft, bleibt der Auftrag gespeichert.</p>
   <form method="post">
     {% csrf_token %}
