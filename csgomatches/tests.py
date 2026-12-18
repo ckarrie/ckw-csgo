@@ -680,6 +680,8 @@ class AdminVersionFooterTest(TestCase):
 
         response = self.client.get(reverse('admin:index'))
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '#container > .main {', html=False)
+        self.assertContains(response, 'flex: 0 0 auto;', html=False)
         self.assertContains(response, f'Django {django.get_version()}')
         self.assertContains(response, f"ckw-csgo {'.'.join(map(str, VERSION))}")
         self.assertContains(response, f"Branch {get_git_metadata()['branch']}")
