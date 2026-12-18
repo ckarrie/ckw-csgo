@@ -1,15 +1,15 @@
-# Wannspieltbig Apps
+# Wannspieltbig-Anwendungen
 
 ## WSB_Proxy
 
-### Version naming scheme
+### Versionsschema
 
-`WSB_Proxy.<YEAR>.<MONTH>.<RELEASE NR>.bin`
+`WSB_Proxy.<JAHR>.<MONAT>.<RELEASE-NR>.bin`
 
-Latest release: [WSB_Proxy 2026.12.1](https://github.com/ckarrie/ckw-csgo/releases/tag/2026.12.1).
-Its binary is built for Linux x86_64; binaries are platform-specific.
+Aktuelles Release: [WSB_Proxy 2026.12.1](https://github.com/ckarrie/ckw-csgo/releases/tag/2026.12.1).
+Das Binary ist für Linux x86_64 gebaut; Binärdateien sind plattformabhängig.
 
-### Generating binary
+### Binary erstellen
 
 ```bash
 cd ~/workspace/venvs/wannspieltbig_v3/
@@ -18,48 +18,57 @@ cd ~/workspace/src/github/ckw-csgo/
 pyinstaller --onefile --windowed --collect-data random_user_agent --name WSB_Proxy.2026.12.1.bin csgomatches/apps/WSB_Proxy.py
 ```
 
-Generated files are in `~/workspace/src/github/ckw-csgo/dist`. Build on the target
-platform; the command above creates the Linux x86_64 binary for the current release.
+Die erzeugten Dateien liegen in `~/workspace/src/github/ckw-csgo/dist`. Baue auf
+der Zielplattform; der obige Befehl erstellt das Linux-x86_64-Binary des aktuellen Releases.
 
-### Usage
+### Verwendung
 
 ```
-usage: WSB_Proxy.2026.12.1.bin [-h] [--interval INTERVAL] --auth_user AUTH_USER --auth_pass AUTH_PASS
+Aufruf: WSB_Proxy.2026.12.1.bin [-h] [--interval INTERVAL] --auth_user AUTH_USER --auth_pass AUTH_PASS
                                [--test_hltv_match_id TEST_HLTV_MATCH_ID] [--faceit_api_key FACEIT_API_KEY]
                                [--no_streams] [--debug]
 ```
 
-- `--interval 60`: Sleeping for `interval` seconds before next fetch, defaults to 60 seconds
-- `--auth_user <username>`: Your Staff Wannspieltbig.de Username
-- `--auth_pass <password>`: Your Staff Wannspieltbig.de Password
-- `--test_hltv_match_id <id>`: HLTV match ID for testing
-- `--faceit_api_key <key>`: API key for the FACEIT API
-- `--no_streams`: Do not sync casts from HLTV match pages to WSB
-- `--debug`: Enable debug logging
+- `--interval 60`: Wartezeit zwischen den Abrufen in Sekunden (Standard: 60)
+- `--auth_user <username>`: Benutzername eines WSB-Mitarbeiterkontos
+- `--auth_pass <password>`: Passwort des WSB-Mitarbeiterkontos
+- `--test_hltv_match_id <id>`: HLTV-Match-ID zu Testzwecken
+- `--faceit_api_key <key>`: API-Schlüssel für die FACEIT-API
+- `--no_streams`: Keine Cast-Links von HLTV-Matchseiten mit WSB synchronisieren
+- `--debug`: Debug-Protokollierung aktivieren
 
-### Stream (cast) sync
+### Stream-Synchronisierung (Casts)
 
-For all unended BIG matches with an HLTV match ID starting within the next 7 days (not only today, unlike
-the live-score sync) the proxy reads the stream list of the HLTV match page (every 2 minutes once the
-match has started, every 15 minutes within 24 hours before the start, otherwise hourly) and adds casts that are
-missing on WSB via `PUT /api/match_streams/<match_id>/` (staff Basic Auth). Existing links are never
-changed or removed. HLTV is protected by Cloudflare, so this requires `curl_cffi`; without it the
-stream sync is disabled with a warning.
+Für alle noch nicht beendeten BIG-Matches mit HLTV-Match-ID, die innerhalb der
+nächsten sieben Tage starten, ruft der Proxy die Stream-Liste der HLTV-Matchseite
+ab (nach Spielbeginn alle zwei Minuten, innerhalb von 24 Stunden vor Beginn alle
+15 Minuten, sonst stündlich). Anders als bei der Live-Score-Synchronisierung
+werden nicht nur heutige Matches berücksichtigt. Fehlende Casts werden über
+`PUT /api/match_streams/<match_id>/` mit HTTP Basic Auth eines Mitarbeiterkontos
+ergänzt. Vorhandene Links werden weder geändert noch gelöscht. Da HLTV durch
+Cloudflare geschützt ist, benötigt diese Funktion `curl_cffi`; andernfalls wird
+die Stream-Synchronisierung mit einer Warnung deaktiviert.
 
-New imports use only German casts if HLTV lists any; otherwise all languages remain eligible.
-If the same caster (matched by the HLTV display name, case-insensitively) is listed on both Twitch
-and Kick, only the Twitch cast is imported. Without a display name, the channel name is used.
-These rules do not remove previously stored links.
+Wenn HLTV deutsche Casts aufführt, werden nur diese übernommen; andernfalls
+kommen Casts aller Sprachen infrage. Ist derselbe Caster anhand seines
+HLTV-Anzeigenamens (ohne Beachtung der Groß- und Kleinschreibung) sowohl auf
+Twitch als auch auf Kick gelistet, wird nur der Twitch-Cast übernommen. Fehlt
+der Anzeigename, wird der Kanalname zum Abgleich verwendet. Bereits gespeicherte
+Links werden durch diese Regeln nicht entfernt.
 
-### HLTV match imports
+### HLTV-Matchimporte
 
-![HLTV match import with local WSB proxy](hltv-match-import.png)
+![HLTV-Matchimport mit lokalem WSB-Proxy](hltv-match-import.png)
 
-The admin queues match imports; WSB_Proxy claims at most one job per loop, fetches
-the HLTV page with `curl_cffi`, and submits it to the staff-authenticated WSB API.
-An offline proxy leaves jobs pending; interrupted claims can be picked up again
-after five minutes. A 403 or other fetch failure is displayed in the admin and
-is not automatically retried. `--no_streams` does not disable match imports.
-The match admin links to a read-only import queue with status filters, search,
-timestamps, and links to individual results.
-Deploy the server changes and migrations, then rebuild and restart WSB_Proxy.
+In der Administration werden Matchimporte in die Warteschlange gestellt.
+WSB_Proxy reserviert pro Durchlauf höchstens einen Auftrag, ruft die HLTV-Seite
+mit `curl_cffi` ab und übermittelt sie an die WSB-API, die ein Mitarbeiterkonto
+erfordert. Ist der Proxy offline, bleiben Aufträge ausstehend; unterbrochene
+Reservierungen können nach fünf Minuten erneut übernommen werden. HTTP-403-
+Antworten und andere Abruffehler werden in der Administration angezeigt und
+nicht automatisch erneut versucht. `--no_streams` deaktiviert die Matchimporte
+nicht. Die Administration bietet eine schreibgeschützte Warteschlangenansicht
+mit Statusfiltern, Suche, Zeitstempeln und Links zu einzelnen Ergebnissen.
+
+Stelle zuerst die Serveränderungen bereit und führe die Migrationen aus.
+Anschließend WSB_Proxy neu bauen und starten.
