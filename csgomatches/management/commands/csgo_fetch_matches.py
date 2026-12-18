@@ -251,7 +251,7 @@ class Command(BaseCommand):
                                 match=match,
                                 link_type='hltv_match',
                                 defaults={
-                                    'title': str(match),
+                                    'title': 'HLTV',
                                 }
                             )
 

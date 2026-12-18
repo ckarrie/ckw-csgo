@@ -593,7 +593,16 @@ class HLTVMatchImportTest(TestCase):
         }
         with patch('csgomatches.utils.scrapers.hltv.fetch_hltv_match', return_value=data):
             match, created = create_match_from_hltv_url(data['url'])
+            link = match.externallink_set.get(link_type='hltv_match')
+            self.assertEqual(link.title, 'HLTV')
+            link.title = 'Bestehender Titel'
+            link.save(update_fields=['title'])
             existing, created_again = create_match_from_hltv_url(data['url'])
+            link.refresh_from_db()
+            self.assertEqual(link.title, 'Bestehender Titel')
+            link.delete()
+            create_match_from_hltv_url(data['url'])
+            self.assertEqual(match.externallink_set.get(link_type='hltv_match').title, 'HLTV')
 
         self.assertTrue(created)
         self.assertFalse(created_again)

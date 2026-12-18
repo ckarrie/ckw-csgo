@@ -248,7 +248,7 @@ def create_match_from_hltv_data(data: dict):
         models.ExternalLink.objects.get_or_create(
             match=existing,
             url=data['url'],
-            defaults={'link_type': 'hltv_match', 'title': str(existing)},
+            defaults={'link_type': 'hltv_match', 'title': 'HLTV'},
         )
         if existing.lineup_b and existing.lineup_b.team.hltv_id in HLTV_BIG_TEAM_IDS:
             existing.lineup_a, existing.lineup_b = existing.lineup_b, existing.lineup_a
@@ -305,7 +305,7 @@ def create_match_from_hltv_data(data: dict):
     models.ExternalLink.objects.create(
         match=match,
         link_type='hltv_match',
-        title=str(match),
+        title='HLTV',
         url=data['url'],
     )
     ensure_match_maps(match, data['bestof'], started_at, data['maps'])
