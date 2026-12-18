@@ -39,6 +39,7 @@ ALLOWED_HOSTS = ['*']
 # Application definition
 
 INSTALLED_APPS = [
+    'csgomatches',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -48,7 +49,6 @@ INSTALLED_APPS = [
     'django.contrib.sites',
     'django_filters',
     'rest_framework',
-    'csgomatches',
 ]
 
 SITE_ID = 1

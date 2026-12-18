@@ -1,0 +1,24 @@
+{% extends "admin/base.html" %}
+{% load i18n admin_metadata %}
+
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | {{ site_title|default:_('Django site admin') }}{% endblock %}
+
+{% block branding %}
+<div id="site-name"><a href="{% url 'admin:index' %}">{{ site_header|default:_('Django administration') }}</a></div>
+{% if user.is_anonymous %}
+  {% include "admin/color_theme_toggle.html" %}
+{% endif %}
+{% endblock %}
+
+{% block nav-global %}{% endblock %}
+
+{% block footer %}
+  {% admin_version_info as versions %}
+  <small>
+    Django {{ versions.django }} |
+    ckw-csgo {{ versions.app }} |
+    Branch {{ versions.branch }} |
+    Commit {{ versions.commit }} ({{ versions.commit_date }}) |
+    Python {{ versions.python }}
+  </small>
+{% endblock %}

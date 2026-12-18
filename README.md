@@ -49,6 +49,7 @@ CACHES = {
 }
 
 INSTALLED_APPS = [
+    'csgomatches',           # Vor admin, damit Admin-Template-Overrides greifen
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -58,7 +59,6 @@ INSTALLED_APPS = [
     'django.contrib.sites',  # Hinzufügen
     'django_filters',        # Hinzufügen
     'rest_framework',        # Hinzufügen
-    'csgomatches',           # Hinzufügen
 ]
 
 ROOT_URLCONF = 'csgomatches.urls'

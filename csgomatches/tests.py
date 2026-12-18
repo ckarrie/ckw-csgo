@@ -666,6 +666,28 @@ class MatchAdminGameFilterTest(TestCase):
         self.assertEqual(response.status_code, 302)
 
 
+class AdminVersionFooterTest(TestCase):
+    def setUp(self):
+        self.client.force_login(
+            User.objects.create_superuser('version-admin', 'admin@example.com', 'test-password'),
+        )
+
+    def test_footer_displays_framework_python_and_git_versions(self):
+        import django
+        import platform
+        from csgomatches import VERSION
+        from csgomatches.templatetags.admin_metadata import get_git_metadata
+
+        response = self.client.get(reverse('admin:index'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, f'Django {django.get_version()}')
+        self.assertContains(response, f"ckw-csgo {'.'.join(map(str, VERSION))}")
+        self.assertContains(response, f"Branch {get_git_metadata()['branch']}")
+        self.assertContains(response, f"Commit {get_git_metadata()['commit']}")
+        self.assertContains(response, get_git_metadata()['commit_date'])
+        self.assertContains(response, f'Python {platform.python_version()}')
+
+
 @override_settings(ROOT_URLCONF='csgomatches.urls')
 class HLTVImportQueueTest(TestCase):
     def setUp(self):

@@ -15,7 +15,8 @@ setup(
     author='Christian Karrie',
     author_email='ckarrie@gmail.com',
     url='http://ccm.app/',
-    packages=['csgomatches'],
+    packages=['csgomatches', 'csgomatches.templatetags'],
+    package_data={'csgomatches': ['templates/admin/base_site.html']},
     install_requires=[
         'django>=5.1',
         'requests', 'curl_cffi>=0.16.3',
