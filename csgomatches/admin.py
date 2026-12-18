@@ -264,6 +264,7 @@ class MatchAdmin(admin.ModelAdmin):
             hltv_url = forms.URLField(
                 label='HLTV-Link',
                 help_text='z. B. https://www.hltv.org/matches/123456/match',
+                assume_scheme='https',
             )
 
         form = HLTVLinkForm(request.POST or None)

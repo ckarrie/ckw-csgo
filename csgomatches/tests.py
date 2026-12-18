@@ -694,6 +694,27 @@ class HLTVImportQueueTest(TestCase):
             content_type='application/json', **self.auth,
         )
 
+    def test_hltv_link_defaults_to_https_without_changing_explicit_schemes(self):
+        import warnings
+        from unittest.mock import patch
+        from csgomatches.utils.scrapers.hltv import extract_hltv_match_id
+
+        for prefix, expected_prefix in (('', 'https://'), ('https://', 'https://'), ('http://', 'http://')):
+            with self.subTest(prefix=prefix), warnings.catch_warnings(record=True) as caught, \
+                    patch('csgomatches.utils.scrapers.hltv.extract_hltv_match_id',
+                          wraps=extract_hltv_match_id) as extract_match_id:
+                warnings.simplefilter('always', DeprecationWarning)
+                response = self.client.post(
+                    self.url, {'hltv_url': prefix + 'www.hltv.org/matches/2400722/big-vs-nexus'},
+                )
+
+                self.assertEqual(response.status_code, 302)
+                extract_match_id.assert_called_once_with(
+                    expected_prefix + 'www.hltv.org/matches/2400722/big-vs-nexus',
+                )
+                self.assertFalse(any('default scheme will be changed' in str(w.message) for w in caught))
+        self.assertTrue(models.HLTVImportJob.objects.filter(hltv_match_id='2400722').exists())
+
     def test_queue_deduplicates_and_is_visible_while_proxy_is_offline(self):
         job = self.enqueue()
         self.enqueue()

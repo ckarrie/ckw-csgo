@@ -7,7 +7,11 @@ Vielen Dank an
 
 ## Entwicklung
 
-### 1. Virtuelle Umgebung mit Python 3.6 oder höher erstellen und aktivieren
+### 1. Virtuelle Python-Umgebung erstellen und aktivieren
+
+Die CI testet Python 3.11 und 3.14. Python 3.12 und 3.13 werden derzeit nicht
+automatisch getestet.
+
 ```shell
 python3 -m venv wannspieltbig_dev
 cd wannspieltbig_dev
