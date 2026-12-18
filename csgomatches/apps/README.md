@@ -6,27 +6,36 @@
 
 `WSB_Proxy.<YEAR>.<MONTH>.<RELEASE NR>.bin`
 
+Latest release: [WSB_Proxy 2026.12.1](https://github.com/ckarrie/ckw-csgo/releases/tag/2026.12.1).
+Its binary is built for Linux x86_64; binaries are platform-specific.
+
 ### Generating binary
 
 ```bash
 cd ~/workspace/venvs/wannspieltbig_v3/
 source bin/activate
 cd ~/workspace/src/github/ckw-csgo/
-pyinstaller --onefile --windowed --collect-data random_user_agent csgomatches/apps/WSB_Proxy.py
+pyinstaller --onefile --windowed --collect-data random_user_agent --name WSB_Proxy.2026.12.1.bin csgomatches/apps/WSB_Proxy.py
 ```
 
-Generated Files are in `~/workspace/src/github/ckw-csgo/dist`
+Generated files are in `~/workspace/src/github/ckw-csgo/dist`. Build on the target
+platform; the command above creates the Linux x86_64 binary for the current release.
 
 ### Usage
 
 ```
-usage: WSB_Proxy.2026.1.1.bin [-h] [--interval INTERVAL] --auth_user AUTH_USER --auth_pass AUTH_PASS [--no_streams]
+usage: WSB_Proxy.2026.12.1.bin [-h] [--interval INTERVAL] --auth_user AUTH_USER --auth_pass AUTH_PASS
+                               [--test_hltv_match_id TEST_HLTV_MATCH_ID] [--faceit_api_key FACEIT_API_KEY]
+                               [--no_streams] [--debug]
 ```
 
 - `--interval 60`: Sleeping for `interval` seconds before next fetch, defaults to 60 seconds
 - `--auth_user <username>`: Your Staff Wannspieltbig.de Username
 - `--auth_pass <password>`: Your Staff Wannspieltbig.de Password
+- `--test_hltv_match_id <id>`: HLTV match ID for testing
+- `--faceit_api_key <key>`: API key for the FACEIT API
 - `--no_streams`: Do not sync casts from HLTV match pages to WSB
+- `--debug`: Enable debug logging
 
 ### Stream (cast) sync
 

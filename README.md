@@ -1,31 +1,31 @@
-# Contribution
-Feel free to hack around and create pull requests.
+# Mitwirken
+Du kannst den Code gerne weiterentwickeln und Pull Requests erstellen.
 
-# Contributors
-Many thanks to
-- iaN [@ifalatik](https://github.com/ifalatik) for keeping the code up-to-date
+# Mitwirkende
+Vielen Dank an
+- iaN [@ifalatik](https://github.com/ifalatik) für die laufende Pflege des Projekts.
 
-## Developement
+## Entwicklung
 
-### 1. Create and activate Python 3.6 or greater virtual environment
+### 1. Virtuelle Umgebung mit Python 3.6 oder höher erstellen und aktivieren
 ```shell
 python3 -m venv wannspieltbig_dev
 cd wannspieltbig_dev
 source bin/activate
 ```
 
-### 2. Install requirements
+### 2. Abhängigkeiten installieren
 ```shell
 sudo apt-get install memcached
 mkdir src
 cd src
 git clone https://github.com/ckarrie/ckw-csgo/
 pip install -r ckw-csgo/requirements.txt
-# install csgo app in editable mode
+# csgomatches im bearbeitbaren Modus installieren
 pip install -e ckw-csgo
 ```
 
-### 3. Set up local Django project
+### 3. Lokales Django-Projekt einrichten
 ```shell
 django-admin startproject wsb
 cd wsb/
@@ -34,7 +34,7 @@ nano wsb/wsb/settings.py
 ```
 
 ```python
-# Change
+# Ändern
 ALLOWED_HOSTS = ['*']
 
 CACHES = {
@@ -51,10 +51,10 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'django.contrib.sites',  # Add
-    'django_filters',        # Add
-    'rest_framework',        # Add
-    'csgomatches',           # Add
+    'django.contrib.sites',  # Hinzufügen
+    'django_filters',        # Hinzufügen
+    'rest_framework',        # Hinzufügen
+    'csgomatches',           # Hinzufügen
 ]
 
 ROOT_URLCONF = 'csgomatches.urls'
@@ -70,46 +70,46 @@ USE_L10N = True
 USE_TZ = True
 
 STATIC_URL = '/static/'
-STATIC_ROOT = '/home/christian/workspace/venvs/wannspieltbig_dev/wsb/static'  # CHANGE TO YOUR LOCAL FOLDER
+STATIC_ROOT = '/home/christian/workspace/venvs/wannspieltbig_dev/wsb/static'  # An den lokalen Ordner anpassen
 ```
 
-### 4. Setup Database and symlink static files
+### 4. Datenbank einrichten und statische Dateien verknüpfen
 
 ```shell
 python wsb/manage.py migrate
 python wsb/manage.py collectstatic -l
 ```
 
-### 5. Add initial data
+### 5. Initialdaten hinzufügen
 
 ```shell
 python wsb/manage.py shell
 ```
 
 ```python
-# current Site
+# Aktuelle Website
 from django.contrib.sites.models import Site
-Site.objects.filter(pk=1).update(domain='0.0.0.0', name='Local Dev')
+Site.objects.filter(pk=1).update(domain='0.0.0.0', name='Lokale Entwicklung')
 
-# Add Team BIG
+# Team BIG hinzufügen
 from csgomatches.models import Team
 Team(name='BIG').save()
 
-# Add Admin User
+# Administrationsbenutzer hinzufügen
 from django.contrib.auth.models import User
 User.objects.create_superuser(username="devuser", password="devuser", email="example@example.com")
 ```
 
-### 6. Run Dev Server
+### 6. Entwicklungsserver starten
 ```shell
 python wsb/manage.py runserver 0.0.0.0:9001
 ```
-Open Browser: 
-- Frontend: http://127.0.0.1:9001
-- Django-Admin: http://127.0.0.1:9001/admin/
+Im Browser öffnen:
+- Oberfläche: http://127.0.0.1:9001
+- Django-Administration: http://127.0.0.1:9001/admin/
 
-The match list can be filtered by game. It uses lineup A's game when available,
-otherwise lineup B's game.
+Die Matchliste lässt sich nach Spiel filtern. Wenn vorhanden, wird das Spiel aus
+Aufstellung A verwendet, ansonsten das aus Aufstellung B.
 
 ## API-Dokumentation für externe Dienste
 
@@ -184,7 +184,7 @@ CS-Mapnamen abgeglichen.
     {
       "url": "https://twitch.tv/example",
       "country": "de",
-      "title": "German cast"
+      "title": "Deutscher Cast"
     }
   ]
 }
@@ -254,18 +254,16 @@ Interne Refactorings ohne Änderung des API-Vertrags sind nicht aufgeführt.
 | 2026-12-02 | Cast-Link-Synchronisierung über `match_streams/` ergänzt. Cast-Links werden in Matchantworten unter `streams` ausgegeben; Updates ergänzen neue URLs, ohne vorhandene Links zu ersetzen. |
 | 2026-12-04 | Asynchronen HLTV-Import ergänzt: Proxy kann Aufträge über `claim/` reservieren und das Ergebnis über `finish/` mit Claim-Token melden. |
 
-### HLTV match import
+### HLTV-Matchimport
 
-In the Django admin match list, use **Aus HLTV-Link erstellen** to queue an import.
-The updated WSB_Proxy fetches the HLTV page and submits it to the server for
-processing. The status page shows whether the job is pending, completed, or
-failed; jobs remain pending while the proxy is offline. Failed jobs can be
-retried from the admin. Apply Django migrations and update/restart WSB_Proxy
-when deploying this feature.
-Teams are matched by HLTV ID first, then by a case-insensitive exact match against
-their name, long name, or alternative name. If the ID conflicts or the match is
-ambiguous, the import stops; correct the team records in the admin and try again.
-HLTV team 7187 ("Nexus") also matches the known name "Nexus Gaming". Lineups are
-selected for Counter-Strike only; existing matches are not reassigned on reimport.
-The proxy's Python environment needs `curl_cffi`. HLTV may still deny requests
-from the proxy with HTTP 403; such failures are reported without automatic retries.
+Über **Aus HLTV-Link erstellen** in der Django-Administration wird ein Auftrag
+angelegt, den WSB_Proxy abruft und verarbeitet. Der Status ist dort einsehbar;
+offline bleibende Aufträge warten, fehlgeschlagene lassen sich erneut starten.
+Teams werden zuerst per HLTV-ID, danach über exakte Namensübereinstimmung
+zugeordnet. Mehrdeutige Zuordnungen brechen den Import ab; vorhandene Matches
+werden beim erneuten Import nicht geändert.
+
+Für den Betrieb sind Django-Migrationen und ein Neustart des aktualisierten
+Proxys erforderlich. `curl_cffi` wird benötigt; HLTV kann Anfragen mit HTTP 403
+ablehnen. Weitere Informationen stehen in der
+[WSB_Proxy-Dokumentation](csgomatches/apps/README.md).
