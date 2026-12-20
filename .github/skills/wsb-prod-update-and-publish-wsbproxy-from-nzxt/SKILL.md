@@ -28,6 +28,11 @@ ausführen; bei unklarer Tragweite vorher nachfragen.
 - Relevante Tests und die GitHub-CI für den tatsächlich bereitzustellenden
   Commit prüfen. Bei fehlgeschlagenen Checks nicht ausrollen. Geheimnisse nicht
   in Befehlsargumenten oder öffentlich sichtbaren Ausgaben ausgeben.
+- Vor dem Commit die betroffene Dokumentation mit dem tatsächlichen Verhalten
+  abgleichen und aktualisieren, insbesondere die Haupt-README und bei
+  Proxyänderungen die Proxy-README. Extern sichtbare API-Änderungen mit Datum im
+  API-Changelog der Haupt-README ergänzen; neueste Einträge stehen oben.
+  Interne Änderungen ohne API-Auswirkung nicht als API-Änderung ausgeben.
 
 ## Produktivupdate
 

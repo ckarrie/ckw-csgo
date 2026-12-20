@@ -336,9 +336,10 @@ class HLTVImportJob(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     claimed_at = models.DateTimeField(null=True, blank=True)
+    claimed_match_start_at = models.DateTimeField(null=True, blank=True)
     claim_token = models.UUIDField(null=True, blank=True)
     match = models.ForeignKey(Match, null=True, blank=True, on_delete=models.SET_NULL)
-    is_opponent_check = models.BooleanField(default=False)
+    is_opponent_check = models.BooleanField(default=False)  # Automatic match checks, including schedule updates.
     error = models.TextField(blank=True)
 
     class Meta:

@@ -744,6 +744,218 @@ class HLTVImportQueueTest(TestCase):
             content_type='application/json', **self.auth,
         )
 
+    def test_schedule_check_shifts_all_map_times_by_same_offset(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        start = timezone.now().replace(microsecond=0) + timezone.timedelta(hours=3)
+        match, _ = create_match_from_hltv_data({
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', 'B8'], 'team_hltv_ids': [7175, 999],
+            'event_name': 'Digital Crusade', 'started_at': start, 'bestof': 3, 'maps': [],
+        })
+        models.MatchMap.objects.filter(match=match, map_nr=2).update(
+            starting_at=start + timezone.timedelta(minutes=80),
+        )
+        original_times = list(match.matchmap_set.order_by('map_nr').values_list('starting_at', flat=True))
+        original_slug = match.slug
+        job = self.claim().json()['job']
+        new_start = start + timezone.timedelta(hours=2)
+        html = (
+            '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+            '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>'
+            f'<div class="timeAndEvent"><div class="time" data-unix="{int(new_start.timestamp() * 1000)}"></div>'
+            f'<div class="countdown" data-time-countdown="LIVE" data-unix="{int(new_start.timestamp() * 1000)}">'
+            '2h : 0m : 0s</div></div>'
+        )
+        self.assertEqual(self.finish(job['id'], {'token': job['token'], 'html': html}).json()['status'], 'completed')
+        match.refresh_from_db()
+        self.assertEqual(match.first_map_at, new_start)
+        self.assertEqual(match.slug, original_slug)
+        self.assertEqual(
+            list(match.matchmap_set.order_by('map_nr').values_list('starting_at', flat=True)),
+            [value + timezone.timedelta(hours=2) for value in original_times],
+        )
+        self.assertIsNone(self.claim().json()['job'])
+
+        models.HLTVImportJob.objects.filter(pk=job['id']).update(
+            updated_at=timezone.now() - timezone.timedelta(minutes=16),
+        )
+        earlier = self.claim().json()['job']
+        earlier_start = start - timezone.timedelta(minutes=45)
+        html = html.replace(str(int(new_start.timestamp() * 1000)), str(int(earlier_start.timestamp() * 1000)))
+        self.assertEqual(self.finish(earlier['id'], {'token': earlier['token'], 'html': html}).json()['status'], 'completed')
+        match.refresh_from_db()
+        self.assertEqual(match.first_map_at, earlier_start)
+        self.assertEqual(
+            list(match.matchmap_set.order_by('map_nr').values_list('starting_at', flat=True)),
+            [value - timezone.timedelta(minutes=45) for value in original_times],
+        )
+
+    def test_schedule_check_catches_late_postponement_but_skips_started_matches(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        now = timezone.now().replace(microsecond=0)
+
+        def create(match_id, minutes_ago):
+            return create_match_from_hltv_data({
+                'match_id': match_id, 'url': f'https://www.hltv.org/matches/{match_id}/match',
+                'team_names': ['HEROIC', 'B8'], 'team_hltv_ids': [7175, 999],
+                'event_name': f'Test {match_id}', 'started_at': now - timezone.timedelta(minutes=minutes_ago),
+                'bestof': 1, 'maps': [],
+            })[0]
+
+        too_old = create(2401201, 31)
+        played = create(2401202, 20)
+        models.MatchMap.objects.filter(match=played).update(rounds_won_team_a=1)
+        postponed = create(2401203, 10)
+        job = self.claim().json()['job']
+        self.assertEqual(job['hltv_match_id'], '2401203')
+        new_start = now + timezone.timedelta(hours=2)
+        html = (
+            '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+            '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>'
+            f'<div class="timeAndEvent"><div class="time" data-unix="{int(new_start.timestamp() * 1000)}"></div>'
+            f'<div class="countdown" data-time-countdown="LIVE" data-unix="{int(new_start.timestamp() * 1000)}">'
+            '2h : 0m : 0s</div></div>'
+        )
+        self.assertEqual(self.finish(job['id'], {'token': job['token'], 'html': html}).json()['status'], 'completed')
+        postponed.refresh_from_db()
+        self.assertEqual(postponed.first_map_at, new_start)
+        self.assertEqual(postponed.matchmap_set.get().starting_at, new_start)
+        self.assertIsNone(self.claim().json()['job'])
+        too_old.refresh_from_db()
+        played.refresh_from_db()
+        self.assertEqual(too_old.first_map_at, now - timezone.timedelta(minutes=31))
+        self.assertEqual(played.first_map_at, now - timezone.timedelta(minutes=20))
+
+    def test_schedule_check_preserves_manual_changes_and_new_scores(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        start = timezone.now().replace(microsecond=0) + timezone.timedelta(hours=3)
+        match, _ = create_match_from_hltv_data({
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', 'B8'], 'team_hltv_ids': [7175, 999],
+            'event_name': 'Digital Crusade', 'started_at': start, 'bestof': 1, 'maps': [],
+        })
+        job = self.claim().json()['job']
+        manual_start = start + timezone.timedelta(minutes=20)
+        models.MatchMap.objects.filter(match=match).update(starting_at=manual_start)
+        models.Match.objects.filter(pk=match.pk).update(first_map_at=manual_start)
+        new_start = start + timezone.timedelta(hours=1)
+        html = (
+            '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+            '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>'
+            f'<div class="timeAndEvent"><div class="time" data-unix="{int(new_start.timestamp() * 1000)}"></div>'
+            f'<div class="countdown" data-time-countdown="LIVE" data-unix="{int(new_start.timestamp() * 1000)}">'
+            '2h : 0m : 0s</div></div>'
+        )
+        self.finish(job['id'], {'token': job['token'], 'html': html})
+        match.refresh_from_db()
+        self.assertEqual(match.first_map_at, manual_start)
+        self.assertEqual(match.matchmap_set.get().starting_at, manual_start)
+
+        models.HLTVImportJob.objects.filter(pk=job['id']).update(
+            updated_at=timezone.now() - timezone.timedelta(minutes=16),
+        )
+        job = self.claim().json()['job']
+        models.MatchMap.objects.filter(match=match).update(rounds_won_team_b=1)
+        self.finish(job['id'], {'token': job['token'], 'html': html})
+        match.refresh_from_db()
+        self.assertEqual(match.first_map_at, manual_start)
+        self.assertEqual(match.matchmap_set.get().starting_at, manual_start)
+
+    def test_schedule_check_rejects_unconfirmed_or_live_countdown(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        start = timezone.now().replace(microsecond=0) + timezone.timedelta(hours=3)
+        match, _ = create_match_from_hltv_data({
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', 'B8'], 'team_hltv_ids': [7175, 999],
+            'event_name': 'Digital Crusade', 'started_at': start, 'bestof': 1, 'maps': [],
+        })
+        new_start = start + timezone.timedelta(hours=1)
+        unix = int(new_start.timestamp() * 1000)
+        for countdown in (
+            '',
+            f'<div class="countdown" data-time-countdown="LIVE" data-unix="{unix}">LIVE 2:0</div>',
+        ):
+            with self.subTest(countdown=countdown):
+                job = models.HLTVImportJob.objects.create(
+                    hltv_match_id='2401204', match=match, is_opponent_check=True,
+                )
+                claimed = self.claim().json()['job']
+                self.assertEqual(claimed['id'], job.pk)
+                html = (
+                    '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+                    '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>'
+                    f'<div class="timeAndEvent"><div class="time" data-unix="{unix}"></div>{countdown}</div>'
+                )
+                result = self.finish(job.pk, {'token': claimed['token'], 'html': html}).json()
+                self.assertEqual(result['status'], 'failed')
+                self.assertIn('bevorstehend', result['error'])
+                match.refresh_from_db()
+                self.assertEqual(match.first_map_at, start)
+                self.assertEqual(match.matchmap_set.get().starting_at, start)
+
+    def test_schedule_check_keeps_missing_or_already_passed_hltv_time(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        now = timezone.now().replace(microsecond=0)
+        start = now + timezone.timedelta(hours=3)
+        match, _ = create_match_from_hltv_data({
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', 'B8'], 'team_hltv_ids': [7175, 999],
+            'event_name': 'Digital Crusade', 'started_at': start, 'bestof': 1, 'maps': [],
+        })
+        past = int((now - timezone.timedelta(minutes=1)).timestamp() * 1000)
+        for time_markup in (
+            '',
+            f'<div class="timeAndEvent"><div class="time" data-unix="{past}"></div>'
+            f'<div class="countdown" data-time-countdown="LIVE" data-unix="{past}">1m</div></div>',
+        ):
+            with self.subTest(time_markup=time_markup):
+                job = models.HLTVImportJob.objects.create(
+                    hltv_match_id='2401204', match=match, is_opponent_check=True,
+                )
+                claimed = self.claim().json()['job']
+                self.assertEqual(claimed['id'], job.pk)
+                html = (
+                    '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+                    '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>'
+                    + time_markup
+                )
+                result = self.finish(job.pk, {'token': claimed['token'], 'html': html}).json()
+                self.assertEqual(result['status'], 'completed')
+                match.refresh_from_db()
+                self.assertEqual(match.first_map_at, start)
+                self.assertEqual(match.matchmap_set.get().starting_at, start)
+
+    def test_schedule_check_rejects_inconsistent_match_map_start(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        start = timezone.now().replace(microsecond=0) + timezone.timedelta(hours=3)
+        match, _ = create_match_from_hltv_data({
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', 'B8'], 'team_hltv_ids': [7175, 999],
+            'event_name': 'Digital Crusade', 'started_at': start, 'bestof': 1, 'maps': [],
+        })
+        map_start = start + timezone.timedelta(minutes=20)
+        models.MatchMap.objects.filter(match=match).update(starting_at=map_start)
+        claimed = self.claim().json()['job']
+        unix = int((start + timezone.timedelta(hours=1)).timestamp() * 1000)
+        html = (
+            '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+            '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>'
+            f'<div class="timeAndEvent"><div class="time" data-unix="{unix}"></div>'
+            f'<div class="countdown" data-time-countdown="LIVE" data-unix="{unix}">1h</div></div>'
+        )
+        result = self.finish(claimed['id'], {'token': claimed['token'], 'html': html}).json()
+        self.assertEqual(result['status'], 'failed')
+        self.assertIn('ersten Map', result['error'])
+        match.refresh_from_db()
+        self.assertEqual(match.first_map_at, start)
+        self.assertEqual(match.matchmap_set.get().starting_at, map_start)
+
     def test_proxy_periodically_fills_unknown_opponent_before_start(self):
         from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
 
@@ -843,7 +1055,7 @@ class HLTVImportQueueTest(TestCase):
         job = models.HLTVImportJob.objects.create(
             hltv_match_id='2401204', match=match, is_opponent_check=True,
         )
-        models.Match.objects.filter(pk=match.pk).update(first_map_at=timezone.now() - timezone.timedelta(seconds=1))
+        models.Match.objects.filter(pk=match.pk).update(first_map_at=timezone.now() - timezone.timedelta(minutes=31))
         manual = self.enqueue()
         self.assertEqual(self.claim().json()['job']['id'], manual.pk)
         job.refresh_from_db()

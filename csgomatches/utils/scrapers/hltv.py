@@ -9,7 +9,7 @@ import requests
 import websockets
 from bs4 import BeautifulSoup
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from ... import models
@@ -142,7 +142,8 @@ def parse_hltv_match(html: str, match_id: int) -> dict:
     if not event_name:
         event_name = f'HLTV Match {match_id}'
 
-    time_element = soup.select_one('.time[data-unix]')
+    event_time = soup.select_one('.timeAndEvent .time[data-unix]')
+    time_element = event_time or soup.select_one('.time[data-unix]')
     started_at = None
     if time_element:
         try:
@@ -152,6 +153,12 @@ def parse_hltv_match(html: str, match_id: int) -> dict:
             started_at = datetime.fromtimestamp(unix, tz=dt_timezone.utc)
         except (TypeError, ValueError, OverflowError):
             started_at = None
+    countdown = soup.select_one('.timeAndEvent .countdown[data-time-countdown="LIVE"][data-unix]')
+    scheduled_start_confirmed = bool(
+        event_time and countdown and
+        event_time.get('data-unix') == countdown.get('data-unix') and
+        re.search(r'\d+\s*[dhms]\b', countdown.get_text(' ', strip=True), re.I)
+    )
 
     bestof = 3
     format_element = soup.select_one('.best-of')
@@ -184,6 +191,7 @@ def parse_hltv_match(html: str, match_id: int) -> dict:
         'team_hltv_ids': team_ids,
         'event_name': event_name,
         'started_at': started_at,
+        'scheduled_start_confirmed': scheduled_start_confirmed,
         'bestof': bestof,
         'maps': maps,
     }
@@ -248,12 +256,33 @@ def get_hltv_lineup(name, hltv_id, game, started_at):
 
 
 @transaction.atomic
-def update_missing_hltv_opponent(match, data):
+def update_hltv_match(match, data, claimed_match_start_at):
     match = models.Match.objects.select_for_update().get(pk=match.pk)
-    if not match.enable_hltv or match.cancelled or not match.first_map_at or match.first_map_at <= timezone.now():
+    now = timezone.now()
+    if (not match.enable_hltv or match.cancelled or not match.first_map_at or
+            match.first_map_at <= now - timedelta(minutes=30)):
         return
     if str(data['match_id']) != match.hltv_match_id:
         raise ValueError('Die HLTV-Match-ID stimmt nicht mehr mit dem Match überein.')
+    maps = list(match.matchmap_set.select_for_update())
+    if any(
+        mmap.rounds_won_team_a or mmap.rounds_won_team_b or mmap.unplayed or mmap.cancelled
+        for mmap in maps
+    ):
+        return
+    new_start = data['started_at']
+    if (new_start and new_start > now and claimed_match_start_at and
+            match.first_map_at == claimed_match_start_at and new_start != match.first_map_at):
+        if not data['scheduled_start_confirmed']:
+            raise ValueError('Die verschobene HLTV-Startzeit konnte nicht als bevorstehend bestätigt werden.')
+        if maps and min(mmap.starting_at for mmap in maps) != match.first_map_at:
+            raise ValueError('Die Match-Startzeit stimmt nicht mit der ersten Map überein.')
+        delta = new_start - match.first_map_at
+        match.matchmap_set.update(starting_at=F('starting_at') + delta)
+        match.first_map_at = new_start
+        match.save(update_fields=['first_map_at'])
+    if match.first_map_at <= now:
+        return
     if bool(match.lineup_a_id) == bool(match.lineup_b_id):
         return
     existing = match.lineup_a or match.lineup_b

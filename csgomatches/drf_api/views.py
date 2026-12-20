@@ -5,7 +5,7 @@ from django.utils.decorators import method_decorator
 from django.template.loader import render_to_string
 from django.views.decorators.cache import cache_page
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Exists, OuterRef, Q, Subquery
 from rest_framework import viewsets, mixins, pagination, views, routers, renderers, permissions, authentication, serializers, status
 from rest_framework.decorators import action
 from django.apps import apps
@@ -183,6 +183,19 @@ class HLTVImportResultSerializer(serializers.Serializer):
         return attrs
 
 
+def hltv_matches_to_check(now):
+    match_model = apps.get_model('csgomatches.Match')
+    map_model = apps.get_model('csgomatches.MatchMap')
+    started_maps = map_model.objects.filter(match_id=OuterRef('pk')).filter(
+        Q(rounds_won_team_a__gt=0) | Q(rounds_won_team_b__gt=0) |
+        Q(unplayed=True) | Q(cancelled=True)
+    )
+    return match_model.objects.filter(
+        first_map_at__gt=now - timezone.timedelta(minutes=30),
+        hltv_match_id__regex=r'^[0-9]+$', enable_hltv=True, cancelled=0,
+    ).filter(~Exists(started_maps))
+
+
 class HLTVImportJobView(CSGOView, viewsets.ViewSet):
     authentication_classes = (authentication.BasicAuthentication,)
     permission_classes = (permissions.IsAdminUser,)
@@ -192,7 +205,7 @@ class HLTVImportJobView(CSGOView, viewsets.ViewSet):
         job_model = apps.get_model('csgomatches.HLTVImportJob')
         now = timezone.now()
         with transaction.atomic():
-            match_model = apps.get_model('csgomatches.Match')
+            claimed_match_start_at = None
             while True:
                 job = job_model.objects.select_for_update().filter(
                     Q(status=job_model.Status.PENDING) |
@@ -200,13 +213,10 @@ class HLTVImportJobView(CSGOView, viewsets.ViewSet):
                 ).order_by('created_at', 'pk').first()
                 if not job or not job.is_opponent_check:
                     break
-                still_needed = match_model.objects.filter(
-                    Q(lineup_a__isnull=False, lineup_b__isnull=True) |
-                    Q(lineup_a__isnull=True, lineup_b__isnull=False),
+                claimed_match_start_at = hltv_matches_to_check(now).filter(
                     pk=job.match_id, hltv_match_id=job.hltv_match_id,
-                    first_map_at__gt=now, enable_hltv=True, cancelled=0,
-                ).exists()
-                if still_needed:
+                ).values_list('first_map_at', flat=True).first()
+                if claimed_match_start_at:
                     break
                 job.status = job_model.Status.COMPLETED
                 job.claim_token = None
@@ -215,12 +225,7 @@ class HLTVImportJobView(CSGOView, viewsets.ViewSet):
                 latest_job = job_model.objects.filter(
                     hltv_match_id=OuterRef('hltv_match_id'),
                 ).order_by('-updated_at', '-pk')
-                match = match_model.objects.select_for_update().filter(
-                    Q(lineup_a__isnull=False, lineup_b__isnull=True) |
-                    Q(lineup_a__isnull=True, lineup_b__isnull=False),
-                    first_map_at__gt=now, hltv_match_id__regex=r'^[0-9]+$',
-                    enable_hltv=True, cancelled=0,
-                ).annotate(
+                match = hltv_matches_to_check(now).select_for_update().annotate(
                     latest_check_at=Subquery(latest_job.values('updated_at')[:1]),
                     latest_check_status=Subquery(latest_job.values('status')[:1]),
                 ).filter(
@@ -247,17 +252,19 @@ class HLTVImportJobView(CSGOView, viewsets.ViewSet):
                 )
                 if not created:
                     return Response({'job': None})
+                claimed_match_start_at = match.first_map_at
             job.status = job_model.Status.PROCESSING
             job.claimed_at = now
+            job.claimed_match_start_at = claimed_match_start_at
             job.claim_token = uuid.uuid4()
-            job.save(update_fields=['status', 'claimed_at', 'claim_token', 'updated_at'])
+            job.save(update_fields=['status', 'claimed_at', 'claimed_match_start_at', 'claim_token', 'updated_at'])
             return Response({'job': {
                 'id': job.pk, 'hltv_match_id': job.hltv_match_id, 'token': str(job.claim_token),
             }})
 
     @action(detail=True, methods=['post'])
     def finish(self, request, pk=None):
-        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data, parse_hltv_match, update_missing_hltv_opponent
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data, parse_hltv_match, update_hltv_match
 
         serializer = HLTVImportResultSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -275,7 +282,7 @@ class HLTVImportJobView(CSGOView, viewsets.ViewSet):
                     if job.is_opponent_check:
                         if not job.match_id:
                             raise ValueError('Das zu prüfende Match existiert nicht mehr.')
-                        update_missing_hltv_opponent(job.match, data)
+                        update_hltv_match(job.match, data, job.claimed_match_start_at)
                     else:
                         job.match, _ = create_match_from_hltv_data(data)
                 except ValueError as exc:

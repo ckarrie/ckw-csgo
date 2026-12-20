@@ -75,12 +75,21 @@ nicht. Die Administration bietet eine schreibgeschützte Warteschlangenansicht
 mit Statusfiltern, Suche, Zeitstempeln und Links zu einzelnen Ergebnissen.
 
 Fehlt bei einem HLTV-Match der Teamlink eines Gegners, bleibt der Slot leer.
-Solange der Proxy läuft, wird frühestens alle 15 Minuten bis zum Matchbeginn
-erneut geprüft. Ein auf HLTV eindeutig erkanntes Team wird ergänzt, ohne bereits
-gesetzte Gegner zu überschreiben. Fehlgeschlagene Prüfungen sind in der
-Warteschlange sichtbar und werden nicht automatisch wiederholt; ein erneuter
-manueller Import kann die Prüfung wieder aufnehmen. Abgesagte Matches und
-Matches mit deaktivierter HLTV-Synchronisierung werden nicht geprüft.
+Solange der Proxy läuft, prüft der Server HLTV-Matches frühestens alle
+15 Minuten bis 30 Minuten nach der gespeicherten Startzeit:
+
+- Ein eindeutig erkanntes Team wird vor Spielbeginn in einen leeren Slot
+  eingetragen, ohne gesetzte Gegner zu überschreiben.
+- Eine durch einen HLTV-Countdown bestätigte zukünftige Startzeit verschiebt das
+  Match und alle Maps um denselben Zeitabstand. Eine während der Prüfung
+  manuell geänderte Match-Startzeit bleibt erhalten.
+- Abgesagte Matches, Matches mit deaktivierter HLTV-Synchronisierung und
+  Matches mit erfassten Spielständen oder als ungespielt/abgesagt markierten Maps
+  werden nicht geprüft.
+- Fehlgeschlagene Prüfungen sind in der Warteschlange sichtbar und werden nicht
+  automatisch wiederholt; ein erneuter erfolgreicher manueller Import kann die
+  Prüfung wieder ermöglichen.
 
 Stelle zuerst die Serveränderungen bereit und führe die Migrationen aus.
-Anschließend WSB_Proxy neu bauen und starten.
+Für die Matchprüfungen muss WSB_Proxy laufen; ein neuer Proxy-Build ist für die
+serverseitige Startzeitprüfung nicht erforderlich.

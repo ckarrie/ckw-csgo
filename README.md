@@ -215,10 +215,10 @@ müssen eine gewünschte Filterung selbst vornehmen.
 
 #### HLTV-Import-Warteschlange
 
-Importaufträge werden in der Django-Administration angelegt. Bei Matches mit
-einem noch unbekannten Gegner kann der Server außerdem automatische
-Prüfaufträge erzeugen. Der Proxy fragt `POST /hltv_import/claim/` ab. Gibt es
-einen Auftrag, lautet die Antwort beispielsweise:
+Importaufträge werden in der Django-Administration angelegt. Für HLTV-Matches
+kann der Server außerdem automatische Prüfaufträge für Startzeit und Gegner
+erzeugen. Der Proxy fragt `POST /hltv_import/claim/` ab. Gibt es einen Auftrag,
+lautet die Antwort beispielsweise:
 
 ```json
 {
@@ -255,17 +255,22 @@ gültiges Token zu `409 Conflict`; unbekannte Aufträge führen zu `404 Not Foun
 Pro HLTV-Match-ID kann jeweils nur ein Auftrag ausstehend oder in Bearbeitung
 sein.
 
-Für die automatische Gegnerprüfung gilt:
+Für die automatischen Matchprüfungen gilt:
 
-- Sie erfolgt nur vor Spielbeginn, bei aktivierter HLTV-Synchronisierung und
-  nicht abgesagten Matches.
-- Sie wird nur gestartet, wenn keine anderen Aufträge zur Bearbeitung anstehen.
+- Sie prüfen Matches mit HLTV-ID und aktivierter HLTV-Synchronisierung bis
+  30 Minuten nach der gespeicherten Startzeit. Abgesagte Matches und Matches mit
+  erfassten Spielständen oder als ungespielt/abgesagt markierten Maps werden
+  ausgelassen.
+- Sie werden nur erzeugt, wenn keine anderen Aufträge zur Bearbeitung anstehen.
   Existiert bereits ein Auftrag zur HLTV-ID, erfolgt sie frühestens 15 Minuten
   nach dessen letzter Aktualisierung; der Zeitpunkt hängt vom Proxy-Polling ab.
+- Bestätigt HLTV eine neue zukünftige Startzeit mit einem Countdown, werden
+  Match und Maps um denselben Zeitabstand verschoben. Wurde die Match-Startzeit
+  seit der Reservierung manuell geändert, bleibt sie unverändert.
 - Ein eindeutig identifizierter Gegner wird nur in einen noch leeren Slot
-  eingetragen.
+  vor Spielbeginn eingetragen.
 - `completed` bedeutet, dass die Prüfung abgeschlossen wurde, nicht zwingend,
-  dass ein Gegner gefunden wurde.
+  dass sich Startzeit oder Gegner geändert haben.
 - Fehlgeschlagene Prüfungen stoppen die automatischen Wiederholungen; ein
   erfolgreicher manueller Import kann sie wieder ermöglichen.
 
@@ -277,6 +282,7 @@ Interne Refactorings ohne Änderung des API-Vertrags sind nicht aufgeführt.
 
 | Datum | Änderung |
 | --- | --- |
+| 2026-12-20 | Automatische HLTV-Prüfungen berücksichtigen Spielverschiebungen bis 30 Minuten nach der gespeicherten Startzeit. Eine bestätigte neue Startzeit verschiebt `first_map_at` und die `matchmaps`-Startzeiten gemeinsam. |
 | 2026-12-20 | Importierte Matches können einen unbekannten Gegner als `null` enthalten. `claim/` liefert zusätzlich automatische Gegnerprüfungen im bestehenden Auftragsformat; `finish/` ergänzt einen eindeutig erkannten Gegner vor Spielbeginn. |
 | 2026-12-20 | Neue Cast-Links mit `country: world` erhalten die Flagge `nasa-of-the-earth` statt `en`; vorhandene Links bleiben unverändert. |
 | 2026-12-04 | Asynchronen HLTV-Import ergänzt: Proxy kann Aufträge über `claim/` reservieren und das Ergebnis über `finish/` mit Claim-Token melden. |
