@@ -277,21 +277,21 @@ Interne Refactorings ohne Änderung des API-Vertrags sind nicht aufgeführt.
 
 | Datum | Änderung |
 | --- | --- |
-| 2019-11-22 | REST-API unter `/api/` eingeführt: öffentliche Ressourcen für Teams, Turniere, Aufstellungen und Matches sowie HLTV-Livescores. Listen unterstützen Limit-/Offset-Paginierung (Standard 20, Maximum 50). |
-| 2019-11-22 | Matchantworten um `livescore_url` und `html_detail_url` ergänzt; HLTV-Livescores können auf ein vorhandenes API-Match mit `api_match_url` verweisen. `livescore_url` bleibt leer, wenn keine HLTV-Match-ID hinterlegt ist. |
-| 2020-01-06 | Geschützte Route `/matchmap_update/{id}/` für externe Score-Synchronisierung hinzugefügt. Nur HTTP Basic Authentication mit Staff-Konto; zunächst aktualisierbar waren Mapnummer und Rundestände. |
-| 2020-01-30 | `/fpl/` ergänzt: aktuelle FACEIT-Pro-League-Matches mit Spielern, Streams, Matchraum und weiteren Match-/Hub-Daten. |
-| 2025-09-08 | Matchantworten um `block_voice_channel` und die lesbare Anzeige `block_voice_channel_display` erweitert. |
-| 2025-09-15 | Matchantworten um `game` erweitert; der Wert ist der Kurzname des Spiels. |
-| 2026-01-24 | Teamobjekte enthalten nun `hltv_id`; Mapobjekte in Matchantworten enthalten `map_nr`; Matchobjekte enthalten `has_ended`. |
-| 2026-01-26 | Matchantworten um `esea_match_id` erweitert. |
-| 2026-01-29 | `/match_upcoming/` schließt nun auch Matches ein, deren Startzeit bis zu 24 Stunden zurückliegt. Das Matchmap-Update erhielt die Felder `unplayed` und `played_map_name`, um ungespielte Maps und Mapnamen zu synchronisieren. |
-| 2026-02-04 | `/match_upcoming/` unterstützt Filter `team` und `game`. `team` sucht ohne Beachtung der Groß-/Kleinschreibung auf beiden Teamseiten; `game` filtert nach Spielkurznamen. `played_map_name` wird zusätzlich lesbar ausgegeben. |
-| 2026-02-13 | Korrektur der Verarbeitung von `played_map_name` beim Matchmap-Update; der übermittelte Mapname wird nun dem richtigen Serializer-Feld zugeordnet. |
-| 2026-12-02 | Cast-Link-Synchronisierung über `match_streams/` ergänzt. Cast-Links werden in Matchantworten unter `streams` ausgegeben; Updates ergänzen neue URLs, ohne vorhandene Links zu ersetzen. |
-| 2026-12-04 | Asynchronen HLTV-Import ergänzt: Proxy kann Aufträge über `claim/` reservieren und das Ergebnis über `finish/` mit Claim-Token melden. |
 | 2026-12-20 | Importierte Matches können einen unbekannten Gegner als `null` enthalten. `claim/` liefert zusätzlich automatische Gegnerprüfungen im bestehenden Auftragsformat; `finish/` ergänzt einen eindeutig erkannten Gegner vor Spielbeginn. |
 | 2026-12-20 | Neue Cast-Links mit `country: world` erhalten die Flagge `nasa-of-the-earth` statt `en`; vorhandene Links bleiben unverändert. |
+| 2026-12-04 | Asynchronen HLTV-Import ergänzt: Proxy kann Aufträge über `claim/` reservieren und das Ergebnis über `finish/` mit Claim-Token melden. |
+| 2026-12-02 | Cast-Link-Synchronisierung über `match_streams/` ergänzt. Cast-Links werden in Matchantworten unter `streams` ausgegeben; Updates ergänzen neue URLs, ohne vorhandene Links zu ersetzen. |
+| 2026-02-13 | Korrektur der Verarbeitung von `played_map_name` beim Matchmap-Update; der übermittelte Mapname wird nun dem richtigen Serializer-Feld zugeordnet. |
+| 2026-02-04 | `/match_upcoming/` unterstützt Filter `team` und `game`. `team` sucht ohne Beachtung der Groß-/Kleinschreibung auf beiden Teamseiten; `game` filtert nach Spielkurznamen. `played_map_name` wird zusätzlich lesbar ausgegeben. |
+| 2026-01-29 | `/match_upcoming/` schließt nun auch Matches ein, deren Startzeit bis zu 24 Stunden zurückliegt. Das Matchmap-Update erhielt die Felder `unplayed` und `played_map_name`, um ungespielte Maps und Mapnamen zu synchronisieren. |
+| 2026-01-26 | Matchantworten um `esea_match_id` erweitert. |
+| 2026-01-24 | Teamobjekte enthalten nun `hltv_id`; Mapobjekte in Matchantworten enthalten `map_nr`; Matchobjekte enthalten `has_ended`. |
+| 2025-09-15 | Matchantworten um `game` erweitert; der Wert ist der Kurzname des Spiels. |
+| 2025-09-08 | Matchantworten um `block_voice_channel` und die lesbare Anzeige `block_voice_channel_display` erweitert. |
+| 2020-01-30 | `/fpl/` ergänzt: aktuelle FACEIT-Pro-League-Matches mit Spielern, Streams, Matchraum und weiteren Match-/Hub-Daten. |
+| 2020-01-06 | Geschützte Route `/matchmap_update/{id}/` für externe Score-Synchronisierung hinzugefügt. Nur HTTP Basic Authentication mit Staff-Konto; zunächst aktualisierbar waren Mapnummer und Rundestände. |
+| 2019-11-22 | REST-API unter `/api/` eingeführt: öffentliche Ressourcen für Teams, Turniere, Aufstellungen und Matches sowie HLTV-Livescores. Listen unterstützen Limit-/Offset-Paginierung (Standard 20, Maximum 50). |
+| 2019-11-22 | Matchantworten um `livescore_url` und `html_detail_url` ergänzt; HLTV-Livescores können auf ein vorhandenes API-Match mit `api_match_url` verweisen. `livescore_url` bleibt leer, wenn keine HLTV-Match-ID hinterlegt ist. |
 
 ### HLTV-Matchimport
 
