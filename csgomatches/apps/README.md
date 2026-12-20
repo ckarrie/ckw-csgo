@@ -6,8 +6,9 @@
 
 `WSB_Proxy.<JAHR>.<MONAT>.<RELEASE-NR>.bin`
 
-Aktuelles Release: [WSB_Proxy 2026.12.1](https://github.com/ckarrie/ckw-csgo/releases/tag/2026.12.1).
-Das Binary ist für Linux x86_64 gebaut; Binärdateien sind plattformabhängig.
+Aktuelles Release: [WSB_Proxy 2026.12.2](https://github.com/ckarrie/ckw-csgo/releases/tag/2026.12.2).
+Das Binary benötigt Linux x86_64 und glibc 2.44 oder neuer; Binärdateien sind
+plattformabhängig.
 
 ### Binary erstellen
 
@@ -15,7 +16,7 @@ Das Binary ist für Linux x86_64 gebaut; Binärdateien sind plattformabhängig.
 cd ~/workspace/venvs/wannspieltbig_v3/
 source bin/activate
 cd ~/workspace/src/github/ckw-csgo/
-pyinstaller --onefile --windowed --collect-data random_user_agent --name WSB_Proxy.2026.12.1.bin csgomatches/apps/WSB_Proxy.py
+pyinstaller --onefile --windowed --collect-data random_user_agent --name WSB_Proxy.2026.12.2.bin csgomatches/apps/WSB_Proxy.py
 ```
 
 Die erzeugten Dateien liegen in `~/workspace/src/github/ckw-csgo/dist`. Baue auf
@@ -24,7 +25,7 @@ der Zielplattform; der obige Befehl erstellt das Linux-x86_64-Binary des aktuell
 ### Verwendung
 
 ```
-Aufruf: WSB_Proxy.2026.12.1.bin [-h] [--interval INTERVAL] --auth_user AUTH_USER --auth_pass AUTH_PASS
+Aufruf: WSB_Proxy.2026.12.2.bin [-h] [--interval INTERVAL] --auth_user AUTH_USER --auth_pass AUTH_PASS
                                [--test_hltv_match_id TEST_HLTV_MATCH_ID] [--faceit_api_key FACEIT_API_KEY]
                                [--no_streams] [--debug]
 ```
