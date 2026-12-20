@@ -338,6 +338,7 @@ class HLTVImportJob(models.Model):
     claimed_at = models.DateTimeField(null=True, blank=True)
     claim_token = models.UUIDField(null=True, blank=True)
     match = models.ForeignKey(Match, null=True, blank=True, on_delete=models.SET_NULL)
+    is_opponent_check = models.BooleanField(default=False)
     error = models.TextField(blank=True)
 
     class Meta:

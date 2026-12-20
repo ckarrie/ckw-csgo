@@ -49,8 +49,11 @@ ergänzt. Vorhandene Links werden weder geändert noch gelöscht. Da HLTV durch
 Cloudflare geschützt ist, benötigt diese Funktion `curl_cffi`; andernfalls wird
 die Stream-Synchronisierung mit einer Warnung deaktiviert.
 
-Wenn HLTV deutsche Casts aufführt, werden nur diese übernommen; andernfalls
-kommen Casts aller Sprachen infrage. Ist derselbe Caster anhand seines
+Für neue Casts gilt folgende Priorität: deutsche (`de`), sonst englische
+(`en`, `gb`, `uk`, `us`), sonst HLTV „Other“ (`world`), sonst alle übrigen
+Länder außer Russland (`ru`). Es wird jeweils nur die erste verfügbare Gruppe
+übernommen. HLTV liefert Länderkennzeichen, keine verlässlichen Sprachangaben;
+die Zuordnung ist daher eine Näherung. Ist derselbe Caster anhand seines
 HLTV-Anzeigenamens (ohne Beachtung der Groß- und Kleinschreibung) sowohl auf
 Twitch als auch auf Kick gelistet, wird nur der Twitch-Cast übernommen. Fehlt
 der Anzeigename, wird der Kanalname zum Abgleich verwendet. Bereits gespeicherte
@@ -69,6 +72,14 @@ Antworten und andere Abruffehler werden in der Administration angezeigt und
 nicht automatisch erneut versucht. `--no_streams` deaktiviert die Matchimporte
 nicht. Die Administration bietet eine schreibgeschützte Warteschlangenansicht
 mit Statusfiltern, Suche, Zeitstempeln und Links zu einzelnen Ergebnissen.
+
+Fehlt bei einem HLTV-Match der Teamlink eines Gegners, bleibt der Slot leer.
+Solange der Proxy läuft, wird frühestens alle 15 Minuten bis zum Matchbeginn
+erneut geprüft. Ein auf HLTV eindeutig erkanntes Team wird ergänzt, ohne bereits
+gesetzte Gegner zu überschreiben. Fehlgeschlagene Prüfungen sind in der
+Warteschlange sichtbar und werden nicht automatisch wiederholt; ein erneuter
+manueller Import kann die Prüfung wieder aufnehmen. Abgesagte Matches und
+Matches mit deaktivierter HLTV-Synchronisierung werden nicht geprüft.
 
 Stelle zuerst die Serveränderungen bereit und führe die Migrationen aus.
 Anschließend WSB_Proxy neu bauen und starten.

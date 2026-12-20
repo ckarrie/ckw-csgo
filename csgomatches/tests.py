@@ -312,7 +312,7 @@ class MatchStreamsApiTest(TestCase):
         self.assertEqual(streams, {
             ('https://twitch.tv/RedCS', 'de', 'red'),
             ('https://www.twitch.tv/zonixxcs', 'de', 'zonixx'),
-            ('https://kick.com/rog_journey', 'en', 'JOURNEY'),
+            ('https://kick.com/rog_journey', 'nasa-of-the-earth', 'JOURNEY'),
         })
 
     def test_update_requires_admin_basic_auth(self):
@@ -323,6 +323,32 @@ class MatchStreamsApiTest(TestCase):
 
 
 class HLTVMatchImportTest(TestCase):
+    def test_parser_imports_known_team_without_placeholder_opponent(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data, parse_hltv_match
+
+        html = (
+            '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+            '<div class="team2-gradient"><img src="/dynamic-svg/teamplaceholder">'
+            '<div class="teamName">Inner Circle/B8 winner</div></div>'
+            '<div class="timeAndEvent"><div class="time" data-unix="1797789600000"></div>'
+            '<div class="event"><a>Digital Crusade</a></div></div>'
+            '<div class="best-of">Best of 3</div>'
+        )
+        data = parse_hltv_match(html, 2401204)
+        self.assertEqual(data['team_names'], ['HEROIC', None])
+        self.assertEqual(data['team_hltv_ids'], [7175, None])
+        match, created = create_match_from_hltv_data(data)
+        self.assertTrue(created)
+        self.assertEqual(match.lineup_a.team.hltv_id, 7175)
+        self.assertIsNone(match.lineup_b)
+        self.assertFalse(models.Team.objects.filter(name='Inner Circle/B8 winner').exists())
+
+        reversed_data = {**data, 'match_id': 2401205, 'url': 'https://www.hltv.org/matches/2401205/match',
+                         'team_names': [None, 'HEROIC'], 'team_hltv_ids': [None, 7175]}
+        other, _ = create_match_from_hltv_data(reversed_data)
+        self.assertEqual(other.lineup_a.team.hltv_id, 7175)
+        self.assertIsNone(other.lineup_b)
+
     def test_import_uses_counter_strike_lineup_and_known_nexus_alias(self):
         from unittest.mock import patch
         from csgomatches.utils.scrapers.hltv import create_match_from_hltv_url
@@ -718,6 +744,131 @@ class HLTVImportQueueTest(TestCase):
             content_type='application/json', **self.auth,
         )
 
+    def test_proxy_periodically_fills_unknown_opponent_before_start(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        start = timezone.now() + timezone.timedelta(hours=3)
+        data = {
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', None], 'team_hltv_ids': [7175, None],
+            'event_name': 'Digital Crusade', 'started_at': start, 'bestof': 3, 'maps': [],
+        }
+        match, _ = create_match_from_hltv_data(data)
+        initial_slug = match.slug
+        job = self.claim().json()['job']
+        self.assertEqual(job['hltv_match_id'], '2401204')
+        html_unknown = (
+            '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+            '<div class="team2-gradient"><div class="teamName">Inner Circle/B8 winner</div></div>'
+        )
+        self.assertEqual(self.finish(job['id'], {'token': job['token'], 'html': html_unknown}).status_code, 200)
+        self.assertIsNone(self.claim().json()['job'])
+        models.HLTVImportJob.objects.filter(pk=job['id']).update(
+            updated_at=timezone.now() - timezone.timedelta(minutes=16),
+        )
+        second = self.claim().json()['job']
+        html_known = html_unknown.replace(
+            '<div class="team2-gradient"><div class="teamName">Inner Circle/B8 winner</div></div>',
+            '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>',
+        )
+        self.assertEqual(self.finish(second['id'], {'token': second['token'], 'html': html_known}).status_code, 200)
+        match.refresh_from_db()
+        self.assertEqual(match.lineup_b.team.hltv_id, 999)
+        self.assertEqual(match.slug, initial_slug)
+        self.assertEqual(match.matchmap_set.count(), 3)
+        self.assertEqual(models.Match.objects.count(), 1)
+        self.assertIsNone(self.claim().json()['job'])
+
+    def test_opponent_check_does_not_override_admin_or_update_after_start(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        data = {
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', None], 'team_hltv_ids': [7175, None],
+            'event_name': 'Digital Crusade', 'started_at': timezone.now() + timezone.timedelta(hours=1),
+            'bestof': 1, 'maps': [],
+        }
+        match, _ = create_match_from_hltv_data(data)
+        job = self.claim().json()['job']
+        html = (
+            '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+            '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>'
+        )
+        manual_team = models.Team.objects.create(name='Manual')
+        manual = models.Lineup.objects.create(team=manual_team, game=match.lineup_a.game, active_from=timezone.now())
+        models.Match.objects.filter(pk=match.pk).update(lineup_b=manual)
+        self.finish(job['id'], {'token': job['token'], 'html': html})
+        match.refresh_from_db()
+        self.assertEqual(match.lineup_b, manual)
+
+        models.Match.objects.filter(pk=match.pk).update(
+            lineup_b=None, first_map_at=timezone.now() + timezone.timedelta(minutes=1),
+        )
+        models.HLTVImportJob.objects.filter(pk=job['id']).update(
+            updated_at=timezone.now() - timezone.timedelta(minutes=16),
+        )
+        second = self.claim().json()['job']
+        models.Match.objects.filter(pk=match.pk).update(first_map_at=timezone.now() - timezone.timedelta(seconds=1))
+        self.finish(second['id'], {'token': second['token'], 'html': html})
+        match.refresh_from_db()
+        self.assertIsNone(match.lineup_b)
+        self.assertIsNone(self.claim().json()['job'])
+
+    def test_failed_opponent_check_stops_automatic_requests(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        match, _ = create_match_from_hltv_data({
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', None], 'team_hltv_ids': [7175, None],
+            'event_name': 'Digital Crusade', 'started_at': timezone.now() + timezone.timedelta(hours=2),
+            'bestof': 1, 'maps': [],
+        })
+        job = self.claim().json()['job']
+        self.finish(job['id'], {'token': job['token'], 'error': 'HLTV HTTP 403'})
+        models.HLTVImportJob.objects.filter(pk=job['id']).update(
+            updated_at=timezone.now() - timezone.timedelta(hours=1),
+        )
+        self.assertIsNone(self.claim().json()['job'])
+        self.assertIsNone(match.lineup_b)
+
+    def test_expired_opponent_job_is_not_sent_to_proxy(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        match, _ = create_match_from_hltv_data({
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', None], 'team_hltv_ids': [7175, None],
+            'event_name': 'Digital Crusade', 'started_at': timezone.now() + timezone.timedelta(hours=2),
+            'bestof': 1, 'maps': [],
+        })
+        job = models.HLTVImportJob.objects.create(
+            hltv_match_id='2401204', match=match, is_opponent_check=True,
+        )
+        models.Match.objects.filter(pk=match.pk).update(first_map_at=timezone.now() - timezone.timedelta(seconds=1))
+        manual = self.enqueue()
+        self.assertEqual(self.claim().json()['job']['id'], manual.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.status, job.Status.COMPLETED)
+
+    def test_opponent_check_rejects_changed_hltv_id(self):
+        from csgomatches.utils.scrapers.hltv import create_match_from_hltv_data
+
+        match, _ = create_match_from_hltv_data({
+            'match_id': 2401204, 'url': 'https://www.hltv.org/matches/2401204/match',
+            'team_names': ['HEROIC', None], 'team_hltv_ids': [7175, None],
+            'event_name': 'Digital Crusade', 'started_at': timezone.now() + timezone.timedelta(hours=2),
+            'bestof': 1, 'maps': [],
+        })
+        job = self.claim().json()['job']
+        models.Match.objects.filter(pk=match.pk).update(hltv_match_id='2401205')
+        html = (
+            '<div class="team1-gradient"><a href="/team/7175/heroic"><div class="teamName">HEROIC</div></a></div>'
+            '<div class="team2-gradient"><a href="/team/999/b8"><div class="teamName">B8</div></a></div>'
+        )
+        self.assertEqual(self.finish(job['id'], {'token': job['token'], 'html': html}).json()['status'], 'failed')
+        match.refresh_from_db()
+        self.assertIsNone(match.lineup_b)
+        self.assertFalse(models.Team.objects.filter(hltv_id=999).exists())
+
     def test_hltv_link_defaults_to_https_without_changing_explicit_schemes(self):
         import warnings
         from unittest.mock import patch
@@ -913,27 +1064,46 @@ class HLTVStreamParserTest(TestCase):
         def stream(host, channel, title, country='de'):
             return {'url': f'https://{host}/{channel}', 'title': title, 'country': country}
 
-        english = stream('kick.com', 'journey', 'JOURNEY', 'world')
+        other = stream('kick.com', 'journey', 'JOURNEY', 'world')
         french = stream('twitch.tv', 'croissantstrike', 'Croissant Strike', 'fr')
         red = stream('twitch.tv', 'redcs', 'red')
         twitch = stream('twitch.tv', 'zonixxcs', ' Zonixx ')
         kick = stream('kick.com', 'zonixx', 'zonixx')
         kick_only = stream('kick.com', 'another', 'Another caster')
-        streams = [english, french, red, kick, twitch, kick_only]
+        streams = [other, french, red, kick, twitch, kick_only]
         self.assertEqual(wsb_proxy.select_hltv_streams(streams), [red, twitch, kick_only])
-        self.assertEqual(wsb_proxy.select_hltv_streams([english, french]), [english, french])
+        self.assertEqual(wsb_proxy.select_hltv_streams([other, french]), [other])
         self.assertEqual(wsb_proxy.select_hltv_streams([]), [])
         self.assertEqual(wsb_proxy.select_hltv_streams([
             stream('kick.com', 'same', ''), stream('twitch.tv', 'same', ''),
         ]), [stream('twitch.tv', 'same', '')])
 
         proxy = wsb_proxy.WSBProxy(sync_streams=False)
-        match = {'id': 42, 'hltv_match_id': 123, 'streams': [english, red]}
+        match = {'id': 42, 'hltv_match_id': 123, 'streams': [other, red]}
         with patch.object(proxy, 'fetch_hltv_streams', return_value=streams), \
                 patch.object(proxy, 'update_wannspieltbig_streams') as update:
             proxy.sync_hltv_streams([match])
         update.assert_called_once_with(42, [twitch, kick_only])
-        self.assertEqual(match['streams'], [english, red])
+        self.assertEqual(match['streams'], [other, red])
+
+    def test_stream_country_fallback_order_excludes_ru(self):
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            'WSB_Proxy', os.path.join(os.path.dirname(__file__), 'apps', 'WSB_Proxy.py'))
+        proxy_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(proxy_module)
+
+        def stream(country):
+            return {'url': f'https://twitch.tv/{country}', 'title': country, 'country': country}
+
+        de, en, eu, world, fr, ru = [stream(country) for country in ('DE', 'gb', 'eu', 'world', 'fr', 'ru')]
+        select = proxy_module.select_hltv_streams
+        self.assertEqual(select([ru, fr, world, en, de]), [de])
+        self.assertEqual(select([ru, fr, world, en]), [en])
+        self.assertEqual(select([ru, world, fr, eu]), [world])
+        self.assertEqual(select([ru, fr, eu]), [fr, eu])
+        self.assertEqual(select([ru]), [])
 
     def test_parse_hltv_streams_reads_country_url_title_and_viewers(self):
         import importlib.util
@@ -952,11 +1122,19 @@ class HLTVStreamParserTest(TestCase):
             '<div class="watchbox-right"><span class="viewers gtSmartphone-only">995</span>'
             '<span class="viewers smartphone-only">995</span>'
             '<div class="external-stream"><a href="https://www.twitch.tv/redcs"></a></div></div></div>'
+            '<div class="stream-box " data-stream-provider="kick" data-stream-country="world">'
+            '<div class="stream-box-embed" data-stream-embed="https://player.kick.com/draculancs?autoplay=true">'
+            '<img alt="Other" src="/img/static/flags/30x20/WORLD.gif" class="stream-flag flag" title="Other">'
+            'DraculaN</div><div class="watchbox-right"><span class="viewers left-right-padding gtSmartphone-only">'
+            '3504</span><div class="external-stream"><a href="https://kick.com/draculancs"></a></div></div></div>'
         )
 
         self.assertEqual(parse_hltv_streams(html), [{
             'url': 'https://www.twitch.tv/redcs', 'country': 'de', 'provider': 'twitch',
             'title': 'red', 'viewers': 995,
+        }, {
+            'url': 'https://kick.com/draculancs', 'country': 'world', 'provider': 'kick',
+            'title': 'DraculaN', 'viewers': 3504,
         }])
         self.assertEqual(stream_key('https://twitch.tv/RedCS/'), stream_key('https://www.twitch.tv/redcs'))
 

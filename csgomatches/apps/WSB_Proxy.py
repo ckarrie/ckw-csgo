@@ -102,9 +102,14 @@ def parse_hltv_streams(html):
 
 
 def select_hltv_streams(streams):
-    """Prefer German casts, then Twitch over Kick for the same caster."""
-    german_streams = [stream for stream in streams if stream.get('country', '').lower() == 'de']
-    candidates = german_streams or streams
+    """Prefer DE, EN, Other, then remaining non-Russian casts."""
+    eligible = [stream for stream in streams if (stream.get('country') or '').strip().lower() != 'ru']
+    candidates = eligible
+    for countries in ({'de'}, {'en', 'gb', 'uk', 'us'}, {'world'}):
+        preferred = [stream for stream in eligible if (stream.get('country') or '').strip().lower() in countries]
+        if preferred:
+            candidates = preferred
+            break
 
     def caster_key(stream):
         return (stream.get('title') or '').strip().casefold() or stream_key(stream['url'])[1]

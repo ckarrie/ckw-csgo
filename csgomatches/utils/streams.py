@@ -7,7 +7,7 @@ COUNTRY_FLAGS = {
     'de': 'de',
     'at': 'austria',
     'ch': 'switzerland',
-    'world': 'en',
+    'world': 'nasa-of-the-earth',
     'gb': 'en',
     'uk': 'en',
     'us': 'en',

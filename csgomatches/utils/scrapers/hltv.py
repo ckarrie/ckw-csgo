@@ -30,7 +30,12 @@ class HLTVFetchError(Exception):
 def put_big_team_first(lineups: list) -> list:
     if len(lineups) != 2:
         return lineups
-    if lineups[1].team.hltv_id in HLTV_BIG_TEAM_IDS:
+    if lineups[1] and (
+        not lineups[0] or (
+            lineups[1].team.hltv_id in HLTV_BIG_TEAM_IDS
+            and lineups[0].team.hltv_id not in HLTV_BIG_TEAM_IDS
+        )
+    ):
         return [lineups[1], lineups[0]]
     return lineups
 
@@ -126,20 +131,8 @@ def parse_hltv_match(html: str, match_id: int) -> dict:
                 team_match = re.search(r'/team/(?P<id>\d+)/', team_link.get('href', ''))
                 if team_match:
                     hltv_id = int(team_match.group('id'))
-            logo = team_element.select_one('img[src*="/team/logo/"]')
-            if logo:
-                logo_match = re.search(r'/team/logo/(?P<id>\d+)', logo.get('src', ''))
-                if logo_match:
-                    hltv_id = int(logo_match.group('id'))
-        teams.append(name)
+        teams.append(name if hltv_id else None)
         team_ids.append(hltv_id)
-
-    if not teams[0] or not teams[1]:
-        title = soup.select_one('meta[property="og:title"]')
-        title_text = title.get('content', '') if title else soup.title.get_text(strip=True) if soup.title else ''
-        title_match = re.match(r'\s*(.+?)\s+vs\s+(.+?)(?:\s*[|·]|$)', title_text, re.I)
-        if title_match:
-            teams = [title_match.group(1).strip(), title_match.group(2).strip()]
 
     event_element = soup.select_one('.timeAndEvent .event a') or soup.select_one('.event.text-ellipsis') or soup.select_one('.eventName')
     event_name = event_element.get_text(' ', strip=True) if event_element else ''
@@ -181,7 +174,7 @@ def parse_hltv_match(html: str, match_id: int) -> dict:
         if map_name and map_name.lower() not in ('tba', 'tbd'):
             maps.append({'name': map_name, 'map_nr': index})
 
-    if not teams[0] or not teams[1]:
+    if not all(team_elements) or not any(teams):
         raise ValueError('Die Teams konnten auf der HLTV-Seite nicht gefunden werden.')
 
     return {
@@ -241,6 +234,47 @@ def create_match_from_hltv_url(url: str):
     return create_match_from_hltv_data(fetch_hltv_match(url))
 
 
+def get_hltv_lineup(name, hltv_id, game, started_at):
+    team = resolve_hltv_team(name, hltv_id)
+    game_lineups = team.lineup_set.filter(game=game)
+    lineup = game_lineups.active_lineups(ref_dt=started_at).first() if started_at else None
+    if not lineup:
+        lineup = game_lineups.filter(is_active=True).first()
+    if not lineup:
+        lineup = models.Lineup.objects.create(
+            team=team, game=game, active_from=started_at or timezone.now(), is_active=True,
+        )
+    return lineup
+
+
+@transaction.atomic
+def update_missing_hltv_opponent(match, data):
+    match = models.Match.objects.select_for_update().get(pk=match.pk)
+    if not match.enable_hltv or match.cancelled or not match.first_map_at or match.first_map_at <= timezone.now():
+        return
+    if str(data['match_id']) != match.hltv_match_id:
+        raise ValueError('Die HLTV-Match-ID stimmt nicht mehr mit dem Match überein.')
+    if bool(match.lineup_a_id) == bool(match.lineup_b_id):
+        return
+    existing = match.lineup_a or match.lineup_b
+    team_ids = data['team_hltv_ids']
+    if not existing.team.hltv_id or team_ids.count(existing.team.hltv_id) != 1:
+        raise ValueError('Das vorhandene Team stimmt nicht eindeutig mit HLTV überein.')
+    other_index = 1 - team_ids.index(existing.team.hltv_id)
+    if not team_ids[other_index] or not data['team_names'][other_index]:
+        return
+    if not existing.game:
+        raise ValueError('Das vorhandene Lineup hat kein Game; Gegner bitte manuell zuordnen.')
+    other = get_hltv_lineup(
+        data['team_names'][other_index], team_ids[other_index], existing.game, match.first_map_at,
+    )
+    if other.team_id == existing.team_id:
+        raise ValueError('Beide HLTV-Teams wurden demselben Team zugeordnet.')
+    field = 'lineup_b' if match.lineup_a_id else 'lineup_a'
+    setattr(match, field, other)
+    match.save(update_fields=[field])
+
+
 @transaction.atomic
 def create_match_from_hltv_data(data: dict):
     existing = models.Match.objects.filter(hltv_match_id=str(data['match_id'])).first()
@@ -273,23 +307,12 @@ def create_match_from_hltv_data(data: dict):
     started_at = data['started_at']
     lineups = []
     for name, hltv_id in zip(data['team_names'], data['team_hltv_ids']):
-        team = resolve_hltv_team(name, hltv_id)
-        if any(lineup.team_id == team.pk for lineup in lineups):
-            raise ValueError(f'Beide HLTV-Teams wurden dem Team "{team.name}" zugeordnet.')
-
-        lineup = None
-        game_lineups = team.lineup_set.filter(game=game)
-        if started_at:
-            lineup = game_lineups.active_lineups(ref_dt=started_at).first()
-        if not lineup:
-            lineup = game_lineups.filter(is_active=True).first()
-        if not lineup:
-            lineup = models.Lineup.objects.create(
-                team=team,
-                game=game,
-                active_from=started_at or timezone.now(),
-                is_active=True,
-            )
+        if not hltv_id:
+            lineups.append(None)
+            continue
+        lineup = get_hltv_lineup(name, hltv_id, game, started_at)
+        if any(previous and previous.team_id == lineup.team_id for previous in lineups):
+            raise ValueError(f'Beide HLTV-Teams wurden dem Team "{lineup.team.name}" zugeordnet.')
         lineups.append(lineup)
 
     lineups = put_big_team_first(lineups)
