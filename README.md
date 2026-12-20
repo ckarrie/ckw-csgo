@@ -164,8 +164,9 @@ Matchobjekte enthalten unter anderem `id`, `tournament`, `lineup_a`, `lineup_b`,
 `hltv_match_id`, `esea_match_id`, `livescore_url`, `html_detail_url`,
 `matchmaps`, `block_voice_channel`, `block_voice_channel_display`, `has_ended`
 und `streams`. Team-, Turnier-, Aufstellungs- und Mapdaten sind verschachtelte
-Objekte. `streams` enthält nur Cast-Links; jedes Element hat `id`, `url`,
-`title`, `flag`, `platform` und `channel_name`.
+Objekte. Ist eine Aufstellung noch nicht bekannt, kann `lineup_a` bzw.
+`lineup_b` `null` sein. `streams` enthält nur Cast-Links; jedes Element hat
+`id`, `url`, `title`, `flag`, `platform` und `channel_name`.
 
 ### Geschützte Integrations-Endpunkte
 
@@ -203,13 +204,21 @@ CS-Mapnamen abgeglichen.
 `url` ist erforderlich; `country` und `title` sind optional. Ein Update ergänzt
 neue Cast-Links, lässt vorhandene Einträge unverändert und überspringt URLs, die
 bereits vorhanden sind. Es löscht keine Links. Die Antwort enthält `id` und die
-vollständige aktuelle `streams`-Liste.
+vollständige aktuelle `streams`-Liste. `country` wird auf einen gespeicherten
+Flaggennamen abgebildet: Für HLTV-„Other“ (`world`) ist `flag` bei neu
+angelegten Links `nasa-of-the-earth`; bestehende Links bleiben unverändert.
+Fehlende oder unbekannte Ländercodes erhalten die Standardflagge `eu`.
+
+Die Auswahl nach DE, EN, „Other“ und weiteren Ländern außer RU erfolgt im
+WSB-Proxy **vor** dem API-Aufruf, nicht im Endpunkt selbst. Andere Clients
+müssen eine gewünschte Filterung selbst vornehmen.
 
 #### HLTV-Import-Warteschlange
 
-Der Importauftrag wird in der Django-Administration angelegt. Der Proxy fragt
-anschließend `POST /hltv_import/claim/` ab. Gibt es einen Auftrag, lautet die
-Antwort beispielsweise:
+Importaufträge werden in der Django-Administration angelegt. Bei Matches mit
+einem noch unbekannten Gegner kann der Server außerdem automatische
+Prüfaufträge erzeugen. Der Proxy fragt `POST /hltv_import/claim/` ab. Gibt es
+einen Auftrag, lautet die Antwort beispielsweise:
 
 ```json
 {
@@ -223,8 +232,11 @@ Antwort beispielsweise:
 
 Gibt es nichts abzuholen, ist `job` gleich `null`. Ein Auftrag, der länger als
 fünf Minuten nicht abgeschlossen wurde, kann erneut reserviert werden; dabei
-wird ein neues Token ausgegeben. Der Proxy sendet danach genau eines der
-folgenden Ergebnisse an `POST /hltv_import/{job_id}/finish/`:
+wird ein neues Token ausgegeben. Automatische Prüfaufträge haben dasselbe
+Antwortformat wie Importaufträge und werden auf die gleiche Weise verarbeitet;
+das Format enthält keine Unterscheidung des Auftragstyps. Der Proxy sendet
+danach genau eines der folgenden Ergebnisse an
+`POST /hltv_import/{job_id}/finish/`:
 
 ```json
 {"token": "claim-token", "html": "<HTML der HLTV-Matchseite>"}
@@ -238,9 +250,24 @@ oder
 
 `html` ist auf 1.500.000 Zeichen und `error` auf 1.000 Zeichen begrenzt. Die
 Antwort enthält `status` (`completed` oder `failed`) und `error`. Ein fehlendes
-oder nicht mehr gültiges Token führt zu `409 Conflict`; unbekannte Aufträge
-führen zu `404 Not Found`. Pro HLTV-Match-ID kann jeweils nur ein Auftrag
-ausstehend oder in Bearbeitung sein.
+oder ungültig formatiertes Token führt zu `400 Bad Request`, ein nicht mehr
+gültiges Token zu `409 Conflict`; unbekannte Aufträge führen zu `404 Not Found`.
+Pro HLTV-Match-ID kann jeweils nur ein Auftrag ausstehend oder in Bearbeitung
+sein.
+
+Für die automatische Gegnerprüfung gilt:
+
+- Sie erfolgt nur vor Spielbeginn, bei aktivierter HLTV-Synchronisierung und
+  nicht abgesagten Matches.
+- Sie wird nur gestartet, wenn keine anderen Aufträge zur Bearbeitung anstehen.
+  Existiert bereits ein Auftrag zur HLTV-ID, erfolgt sie frühestens 15 Minuten
+  nach dessen letzter Aktualisierung; der Zeitpunkt hängt vom Proxy-Polling ab.
+- Ein eindeutig identifizierter Gegner wird nur in einen noch leeren Slot
+  eingetragen.
+- `completed` bedeutet, dass die Prüfung abgeschlossen wurde, nicht zwingend,
+  dass ein Gegner gefunden wurde.
+- Fehlgeschlagene Prüfungen stoppen die automatischen Wiederholungen; ein
+  erfolgreicher manueller Import kann sie wieder ermöglichen.
 
 ### API-Changelog
 
@@ -263,6 +290,8 @@ Interne Refactorings ohne Änderung des API-Vertrags sind nicht aufgeführt.
 | 2026-02-13 | Korrektur der Verarbeitung von `played_map_name` beim Matchmap-Update; der übermittelte Mapname wird nun dem richtigen Serializer-Feld zugeordnet. |
 | 2026-12-02 | Cast-Link-Synchronisierung über `match_streams/` ergänzt. Cast-Links werden in Matchantworten unter `streams` ausgegeben; Updates ergänzen neue URLs, ohne vorhandene Links zu ersetzen. |
 | 2026-12-04 | Asynchronen HLTV-Import ergänzt: Proxy kann Aufträge über `claim/` reservieren und das Ergebnis über `finish/` mit Claim-Token melden. |
+| 2026-12-20 | Importierte Matches können einen unbekannten Gegner als `null` enthalten. `claim/` liefert zusätzlich automatische Gegnerprüfungen im bestehenden Auftragsformat; `finish/` ergänzt einen eindeutig erkannten Gegner vor Spielbeginn. |
+| 2026-12-20 | Neue Cast-Links mit `country: world` erhalten die Flagge `nasa-of-the-earth` statt `en`; vorhandene Links bleiben unverändert. |
 
 ### HLTV-Matchimport
 
@@ -271,7 +300,8 @@ angelegt, den WSB_Proxy abruft und verarbeitet. Der Status ist dort einsehbar;
 offline bleibende Aufträge warten, fehlgeschlagene lassen sich erneut starten.
 Teams werden zuerst per HLTV-ID, danach über exakte Namensübereinstimmung
 zugeordnet. Mehrdeutige Zuordnungen brechen den Import ab; vorhandene Matches
-werden beim erneuten Import nicht geändert.
+behalten beim erneuten Import ihre gesetzten Gegner. Fehlende Links und Maps
+können ergänzt werden.
 
 Für den Betrieb sind Django-Migrationen und ein Neustart des aktualisierten
 Proxys erforderlich. `curl_cffi` wird benötigt; HLTV kann Anfragen mit HTTP 403
