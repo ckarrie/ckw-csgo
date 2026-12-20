@@ -5,6 +5,12 @@ Du kannst den Code gerne weiterentwickeln und Pull Requests erstellen.
 Vielen Dank an
 - iaN [@ifalatik](https://github.com/ifalatik) für die laufende Pflege des Projekts.
 
+## Betrieb und Releases
+
+Für beauftragte Produktivupdates und WSB-Proxy-Releases vom Rechner `nzxt`
+gibt es den [Repository-Skill](.github/skills/wsb-prod-update-and-publish-wsbproxy-from-nzxt/SKILL.md).
+Konkrete Zugangs- und Umgebungsdaten gehören nicht in dieses öffentliche Repository.
+
 ## Entwicklung
 
 ### 1. Virtuelle Python-Umgebung erstellen und aktivieren
