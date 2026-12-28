@@ -22,6 +22,21 @@ pyinstaller --onefile --windowed --collect-data random_user_agent --name WSB_Pro
 Die erzeugten Dateien liegen in `~/workspace/src/github/ckw-csgo/dist`. Baue auf
 der Zielplattform; der obige Befehl erstellt das Linux-x86_64-Binary des aktuellen Releases.
 
+### Lokal aus dem Quellcode starten
+
+`DEIN_BENUTZERNAME` muss mit dem WSB-Konto übereinstimmen.
+
+```fish
+read --silent --prompt-str 'WSB-Passwort: ' wsb_pass
+~/workspace/venvs/wannspieltbig_v3/bin/python \
+  ~/workspace/src/github/ckw-csgo/csgomatches/apps/WSB_Proxy.py \
+  --auth_user DEIN_BENUTZERNAME --auth_pass "$wsb_pass" --interval 20
+set --erase wsb_pass
+```
+
+Die Eingabe landet nicht in der Shell-History. Der Proxy erhält das Passwort
+aber weiterhin als Kommandozeilenargument, das lokal sichtbar sein kann.
+
 ### Verwendung
 
 ```
